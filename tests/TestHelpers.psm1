@@ -1,0 +1,160 @@
+#Requires -Version 5.1
+# Helpers shared by the test suites: importing the module under test, and the sandbox with its isolation guard.
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# Variables pointed into the sandbox, and the sandbox folder each one uses.
+$script:RedirectedVariables = [ordered] @{
+    LOCALAPPDATA    = 'LocalAppData'
+    XDG_CONFIG_HOME = 'XdgConfig'
+    XDG_DATA_HOME   = 'XdgData'
+}
+
+# Variables removed in the sandbox. Neovim falls back to LOCALAPPDATA or its default name without them, so a value set
+# on the developer's machine cannot lead it out of the sandbox.
+$script:ClearedVariables = @('XDG_STATE_HOME', 'XDG_CACHE_HOME', 'NVIM_APPNAME')
+
+function Import-ModuleUnderTest {
+    <#
+    .SYNOPSIS
+        Imports a fresh copy of NeovimBootstrap from this repository.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $manifestPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\NeovimBootstrap.psd1'
+    # -Global: without it, the module would be visible only inside this helper module.
+    Import-Module -Name $manifestPath -Force -Global
+}
+
+function Assert-PathInside {
+    # Throws unless Path is strictly inside Root and no existing folder between them is a junction or symbolic link.
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Path,
+        [Parameter(Mandatory)] [string] $Label
+    )
+
+    if (-not $Path -or -not [System.IO.Path]::IsPathRooted($Path)) {
+        throw "Test isolation guard: $Label is not set to a full path (value: '$Path')."
+    }
+
+    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $fullPath = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if (-not $fullPath.StartsWith("$fullRoot\", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Test isolation guard: $Label resolves to '$fullPath', which is outside '$fullRoot'."
+    }
+
+    $current = $fullPath
+    while ($current.Length -gt $fullRoot.Length) {
+        if (Test-Path -LiteralPath $current) {
+            $attributes = [System.IO.File]::GetAttributes($current)
+            if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "Test isolation guard: $Label goes through the link '$current'."
+            }
+        }
+        $current = [System.IO.Path]::GetDirectoryName($current)
+    }
+}
+
+function Assert-TestSandbox {
+    <#
+    .SYNOPSIS
+        The isolation guard. Throws unless the environment, and any extra paths, stay inside TestDrive.
+
+    .DESCRIPTION
+        Integration tests call this before doing anything. TestDrive itself is below the user profile (in the
+        temporary folder), so the guard requires every path to be inside TestDrive rather than only outside the
+        profile.
+
+    .PARAMETER TestDrivePath
+        The real path of Pester's TestDrive: $TestDrive.
+
+    .PARAMETER Path
+        Further paths the test is about to use.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $TestDrivePath,
+        [string[]] $Path = @()
+    )
+
+    Assert-PathInside -Root ([System.IO.Path]::GetTempPath()) -Path $TestDrivePath -Label 'TestDrive'
+
+    foreach ($name in $script:RedirectedVariables.Keys) {
+        $value = [string] [Environment]::GetEnvironmentVariable($name)
+        Assert-PathInside -Root $TestDrivePath -Path $value -Label $name
+    }
+    foreach ($name in $script:ClearedVariables) {
+        if ([Environment]::GetEnvironmentVariable($name)) {
+            throw "Test isolation guard: $name must not be set in a sandbox."
+        }
+    }
+    foreach ($item in $Path) {
+        Assert-PathInside -Root $TestDrivePath -Path $item -Label "path '$item'"
+    }
+}
+
+function Enter-TestSandbox {
+    <#
+    .SYNOPSIS
+        Creates a new sandbox folder inside TestDrive and points the environment of this process into it.
+
+    .DESCRIPTION
+        Returns an object with the sandbox Root. Pass it to Exit-TestSandbox in AfterEach or AfterAll.
+
+    .PARAMETER TestDrivePath
+        The real path of Pester's TestDrive: $TestDrive.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $TestDrivePath
+    )
+
+    # Checked before anything is created or changed.
+    Assert-PathInside -Root ([System.IO.Path]::GetTempPath()) -Path $TestDrivePath -Label 'TestDrive'
+
+    $root = Join-Path $TestDrivePath ('sandbox-' + [guid]::NewGuid().ToString('N'))
+    $original = @{}
+    foreach ($name in @($script:RedirectedVariables.Keys) + $script:ClearedVariables) {
+        $original[$name] = [Environment]::GetEnvironmentVariable($name)
+    }
+    $sandbox = [pscustomobject] @{ Root = $root; OriginalEnvironment = $original }
+
+    try {
+        foreach ($name in $script:RedirectedVariables.Keys) {
+            $folder = Join-Path $root $script:RedirectedVariables[$name]
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            [Environment]::SetEnvironmentVariable($name, $folder)
+        }
+        foreach ($name in $script:ClearedVariables) {
+            [Environment]::SetEnvironmentVariable($name, $null)
+        }
+        Assert-TestSandbox -TestDrivePath $TestDrivePath
+    }
+    catch {
+        Exit-TestSandbox -Sandbox $sandbox
+        throw
+    }
+
+    return $sandbox
+}
+
+function Exit-TestSandbox {
+    <#
+    .SYNOPSIS
+        Restores the environment saved by Enter-TestSandbox. Pester removes the folder with TestDrive.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Sandbox
+    )
+
+    foreach ($name in $Sandbox.OriginalEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $Sandbox.OriginalEnvironment[$name])
+    }
+}
+
+Export-ModuleMember -Function Import-ModuleUnderTest, Assert-TestSandbox, Enter-TestSandbox, Exit-TestSandbox
