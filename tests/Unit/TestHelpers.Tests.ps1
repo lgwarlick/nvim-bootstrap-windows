@@ -166,3 +166,105 @@ Describe 'Assert-TestSandbox' {
         }
     }
 }
+
+Describe 'Fixture index' {
+    BeforeAll {
+        $fixtureRoot = Join-Path $repoRoot 'tests\Fixtures'
+        $index = Import-PowerShellDataFile -LiteralPath (Join-Path $fixtureRoot 'Fixtures.psd1')
+    }
+
+    It 'records a valid origin for every fixture' {
+        $index.Count | Should -BeGreaterThan 0
+        foreach ($name in $index.Keys) {
+            $index[$name].Origin | Should -BeIn 'Captured', 'Derived', 'Constructed' -Because $name
+            $index[$name].Details | Should -Not -BeNullOrEmpty -Because $name
+            if ($index[$name].Origin -eq 'Captured') {
+                $index[$name].Command | Should -Not -BeNullOrEmpty -Because $name
+            }
+            if ($index[$name].Origin -eq 'Derived') {
+                $index.Keys | Should -Contain $index[$name].DerivedFrom -Because $name
+                $index[$index[$name].DerivedFrom].Origin | Should -Be 'Captured' -Because $name
+            }
+        }
+    }
+
+    It 'lists every fixture text file exactly once, and no missing file' {
+        $listed = @($index.Values | Where-Object { $_.ContainsKey('File') } | ForEach-Object { $_.File } | Sort-Object)
+        $onDisk = @(Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File -Filter '*.txt' |
+                ForEach-Object { $_.FullName.Substring($fixtureRoot.Length + 1) } | Sort-Object)
+
+        $listed -join '|' | Should -Be ($onDisk -join '|')
+    }
+}
+
+Describe 'Get-FixtureOutput' {
+    It 'returns <Name> with exit code <ExitCode> and a line like "<Line>"' -ForEach @(
+        @{ Name = 'winget-list-neovim-same'; ExitCode = 0; Line = 'Neovim Neovim.Neovim 0.12.6  0.12.7    winget' }
+        @{ Name = 'winget-list-neovim-same-no-update'; ExitCode = 0; Line = 'Neovim Neovim.Neovim 0.12.6  winget' }
+        @{ Name = 'winget-list-neovim-older'; ExitCode = 0; Line = 'Neovim Neovim.Neovim 0.11.5  0.12.7    winget' }
+        @{ Name = 'winget-list-neovim-newer'; ExitCode = 0; Line = 'Neovim Neovim.Neovim 0.13.0  winget' }
+        @{ Name = 'winget-list-not-installed'; ExitCode = -1978335212; Line = 'No installed package found*' }
+        @{ Name = 'winget-show-neovim-offered'; ExitCode = 0; Line = 'Version: 0.12.6' }
+        @{ Name = 'winget-show-version-not-offered'; ExitCode = -1978335209; Line = 'No version found matching: 0.0.1' }
+        @{ Name = 'nvim-version-same'; ExitCode = 0; Line = 'NVIM v0.12.6' }
+        @{ Name = 'nvim-version-older'; ExitCode = 0; Line = 'NVIM v0.11.5' }
+        @{ Name = 'nvim-version-newer'; ExitCode = 0; Line = 'NVIM v0.13.0' }
+    ) {
+        $result = Get-FixtureOutput -Name $Name
+
+        $result.ExitCode | Should -Be $ExitCode
+        @($result.Output -like $Line).Count | Should -Be 1
+    }
+
+    It 'returns the output as separate lines, like a captured native command' {
+        $output = (Get-FixtureOutput -Name 'nvim-version-same').Output
+
+        $output.Count | Should -Be 4
+        $output -match '[\r\n]' | Should -BeNullOrEmpty
+    }
+
+    It 'returns an array for one-line output' {
+        , (Get-FixtureOutput -Name 'winget-list-not-installed').Output | Should -BeOfType [string[]]
+    }
+
+    It 'fails for an unknown name' {
+        { Get-FixtureOutput -Name 'no-such-fixture' } | Should -Throw "*no-such-fixture*"
+    }
+
+    It 'fails for a fixture without output' {
+        { Get-FixtureOutput -Name 'python-store-alias' } | Should -Throw '*python-store-alias*'
+    }
+
+    It 'can be returned from a mock in the module under test' {
+        Import-ModuleUnderTest
+        try {
+            Mock -ModuleName NeovimBootstrap Invoke-WinGet { Get-FixtureOutput -Name 'winget-list-not-installed' }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-WinGet -Command list -Id 'zig.zig' }
+
+            $result.ExitCode | Should -Be -1978335212
+        }
+        finally {
+            Remove-Module NeovimBootstrap
+        }
+    }
+}
+
+Describe 'Add-StoreAliasStub' {
+    It 'creates an empty python.exe in the WindowsApps folder of the sandbox' {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        try {
+            $stub = Add-StoreAliasStub -TestDrivePath $TestDrive
+
+            $stub | Should -Be (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\python.exe')
+            (Get-Item -LiteralPath $stub).Length | Should -Be 0
+        }
+        finally {
+            Exit-TestSandbox -Sandbox $sandbox
+        }
+    }
+
+    It 'refuses to run outside a sandbox' {
+        { Add-StoreAliasStub -TestDrivePath $TestDrive } | Should -Throw '*isolation guard*'
+    }
+}

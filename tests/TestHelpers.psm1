@@ -1,5 +1,6 @@
 #Requires -Version 5.1
-# Helpers shared by the test suites: importing the module under test, and the sandbox with its isolation guard.
+# Helpers shared by the test suites: importing the module under test, the sandbox with its isolation guard, and mock
+# output built from tests/Fixtures.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -157,4 +158,63 @@ function Exit-TestSandbox {
     }
 }
 
-Export-ModuleMember -Function Import-ModuleUnderTest, Assert-TestSandbox, Enter-TestSandbox, Exit-TestSandbox
+function Get-FixtureOutput {
+    <#
+    .SYNOPSIS
+        Returns a fixture as the result of an external program: Output (an array of lines) and ExitCode.
+
+    .PARAMETER Name
+        A fixture name from tests\Fixtures\Fixtures.psd1.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Name
+    )
+
+    $fixtureRoot = Join-Path $PSScriptRoot 'Fixtures'
+    $index = Import-PowerShellDataFile -LiteralPath (Join-Path $fixtureRoot 'Fixtures.psd1')
+    if (-not $index.ContainsKey($Name)) {
+        throw "Fixture '$Name' is not listed in Fixtures.psd1."
+    }
+    $fixture = $index[$Name]
+    if (-not $fixture.ContainsKey('File')) {
+        throw "Fixture '$Name' has no output file."
+    }
+
+    # ReadAllLines reads UTF-8 and accepts both LF and CRLF, so git's line ending conversion does not matter.
+    [pscustomobject] @{
+        Output   = [System.IO.File]::ReadAllLines((Join-Path $fixtureRoot $fixture.File))
+        ExitCode = $fixture.ExitCode
+    }
+}
+
+function Add-StoreAliasStub {
+    <#
+    .SYNOPSIS
+        Creates a stand-in for the Microsoft Store python.exe alias in the current sandbox and returns its path.
+
+    .DESCRIPTION
+        The stand-in is an empty file at the alias's usual place below LOCALAPPDATA. It must never be run. The test
+        adds its folder to PATH if it needs the alias to be found.
+
+    .PARAMETER TestDrivePath
+        The real path of Pester's TestDrive: $TestDrive.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $TestDrivePath
+    )
+
+    Assert-TestSandbox -TestDrivePath $TestDrivePath
+
+    $folder = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+    $path = Join-Path $folder 'python.exe'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    New-Item -ItemType File -Path $path | Out-Null
+    return $path
+}
+
+Export-ModuleMember -Function Import-ModuleUnderTest, Assert-TestSandbox, Enter-TestSandbox, Exit-TestSandbox,
+    Get-FixtureOutput, Add-StoreAliasStub
