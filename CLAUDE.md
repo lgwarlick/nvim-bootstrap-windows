@@ -78,6 +78,10 @@ JSON files, and UTF-8 without BOM for Markdown, PowerShell, and Lua files. It ex
 failed), or 2 (not running in Windows PowerShell 5.1, or the root folder is missing). New checks are added to
 `Get-ValidationCheck` in the script.
 
+Every pull request runs validation and the Unit and Integration suites in GitHub Actions
+(`.github/workflows/pull-request.yml`, ADR-026). See the result with `gh pr checks`, and the log of a failed run with
+`gh run view <run-id> --log-failed`.
+
 ## Environment notes
 
 - Target is Windows PowerShell 5.1. See COMPATIBILITY.md ("Windows PowerShell 5.1 coding constraints") for disallowed syntax and 5.1 pitfalls (BOM on `-Encoding UTF8`, `curl` alias).
