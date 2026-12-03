@@ -216,5 +216,29 @@ function Add-StoreAliasStub {
     return $path
 }
 
+function Get-SampleReleaseManifest {
+    <#
+    .SYNOPSIS
+        Returns a small release manifest for unit tests, in the shape Get-ReleaseManifest is expected to return.
+
+    .DESCRIPTION
+        The versions are test data, not pins. Neovim is 0.12.6 because the fixtures named same, older, and newer
+        compare with it.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param()
+
+    return @{
+        ReleaseVersion = '1.0.0'
+        Neovim         = @{ WinGetId = 'Neovim.Neovim'; Version = '0.12.6' }
+        TreeSitterCli  = @{ WinGetId = 'tree-sitter.tree-sitter-cli'; Version = '0.27.2' }
+        Dependencies   = @(
+            @{ Name = 'Git'; WinGetId = 'Git.Git'; Command = 'git'; MinimumVersion = '2.19.0'; TestedVersion = '2.56.1' }
+            @{ Name = 'Python'; WinGetId = 'Python.Python.3.14'; Command = 'python'; MinimumVersion = '3.10'; TestedVersion = '3.14.10' }
+        )
+    }
+}
+
 Export-ModuleMember -Function Import-ModuleUnderTest, Assert-TestSandbox, Enter-TestSandbox, Exit-TestSandbox,
-    Get-FixtureOutput, Add-StoreAliasStub
+    Get-FixtureOutput, Add-StoreAliasStub, Get-SampleReleaseManifest
