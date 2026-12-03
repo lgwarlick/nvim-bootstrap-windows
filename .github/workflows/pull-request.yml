@@ -1,0 +1,32 @@
+# Checks every pull request (ADR-026). Compatibility and Windows Sandbox end-to-end tests are manual release gates
+# and do not run here. The job name is the status check name that the main ruleset refers to.
+name: Pull request
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Validation and tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Pester
+        run: Install-Module -Name Pester -RequiredVersion 5.9.1 -Repository PSGallery -Scope CurrentUser -SkipPublisherCheck -Force
+
+      - name: Run validation
+        run: scripts\Invoke-Validation.ps1
+
+      - name: Run Unit and Integration tests
+        run: scripts\Invoke-Tests.ps1 -Suite Unit, Integration

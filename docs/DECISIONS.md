@@ -34,6 +34,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-023](#adr-023-neovim-paths-without-an-installed-neovim) | Neovim paths without an installed Neovim | Accepted |
 | [ADR-024](#adr-024-all-checks-and-approvals-before-any-install) | All checks and approvals before any install | Superseded by ADR-025 |
 | [ADR-025](#adr-025-all-checks-before-any-install-wait-for-neovim-to-close) | All checks before any install; wait for Neovim to close | Accepted |
+| [ADR-026](#adr-026-github-actions-checks-pull-requests) | GitHub Actions checks pull requests | Accepted |
 
 ---
 
@@ -359,3 +360,20 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   half-restored machine. Rejected: keeping ADR-024's failing recheck (see above); checking for Neovim before every
   step (the rollback check already covers Neovim being opened at any point); and the alternatives rejected in
   ADR-024.
+
+## ADR-026: GitHub Actions checks pull requests
+
+- **Status:** Accepted (2026-11-25). Decided in issue #16.
+- **Context:** AGENTS.md allows pull requests to merge automatically once required checks pass, but no checks
+  existed, so auto-merge verified nothing.
+- **Decision:**
+  - A GitHub Actions workflow on `windows-latest` runs `scripts/Invoke-Validation.ps1` and the Unit and Integration
+    suites on every pull request, in Windows PowerShell 5.1. It installs Pester 5.9.1 (ADR-013) on the runner.
+  - Documents checks are part of `Invoke-Validation.ps1`, so there is one entry point.
+  - Actions are pinned by commit SHA.
+  - The job is a required status check on `main`. The owner confirms the ruleset change before it is applied.
+  - The Compatibility suite and Windows Sandbox end-to-end tests (ADR-021) stay manual release gates.
+  - `azure-pipelines.yml` remains the release pipeline (ADR-022).
+- **Consequences:** Auto-merge waits for the same checks that run locally. The runner is Windows Server, not
+  Windows 11, so a passing check does not replace the release compatibility check on the reference test device.
+  Rejected: a documents-only check, and no CI (merges always manual).

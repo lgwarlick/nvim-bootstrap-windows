@@ -39,6 +39,10 @@ Create test helpers, fixtures, mocks, test execution commands, and initial faili
   - **Encoding:** Markdown, PowerShell, and Lua files are UTF-8 without a byte order mark.
 - Documents-vs-data consistency checks (ADR-018) are added in the phase that creates each data file (03, 05).
 
+### Pull request checks — `.github/workflows/pull-request.yml`
+- Runs validation and the Unit and Integration suites on every pull request (ADR-026, issue #16).
+- The job becomes a required status check on `main`; the owner confirms the ruleset change before it is applied.
+
 ### Module skeleton
 - `src/NeovimBootstrap.psd1`: module manifest (`PowerShellVersion = '5.1'`, root module, explicit exports).
 - `src/NeovimBootstrap.psm1`: `Set-StrictMode -Version Latest`, `$ErrorActionPreference = 'Stop'`.
@@ -109,12 +113,14 @@ Written against the function names in ARCHITECTURE.md, covering Phase 03's requi
 - All framework self-tests pass.
 - All Phase 03 tests fail, and each failure message shows "not implemented" or a missing command.
 - `scripts/Invoke-Validation.ps1` passes on the repository.
+- The pull request workflow passes and is a required status check on `main`.
 - A single test file and a single test can be run as documented.
 - README.md documents the Pester prerequisite; CLAUDE.md's Commands section documents running the full suite, one
   suite, one file, one test, and validation.
 
 ## Deliverables
 - `scripts/Invoke-Tests.ps1`, `scripts/Invoke-Validation.ps1`
+- `.github/workflows/pull-request.yml`
 - `src/NeovimBootstrap.psd1`, `src/NeovimBootstrap.psm1` (skeleton and stub wrappers)
 - `tests/TestHelpers.psm1`, `tests/Fixtures/…`, framework self-tests, Phase 03 failing tests
 - `.gitignore` entries
