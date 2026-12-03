@@ -10,7 +10,7 @@ AGENTS.md is the authoritative rule set: document hierarchy, phase workflow (tes
 
 ## Project state
 
-Phase 01 (foundation) is complete and produced all governing documents; implementation has not started. Every file under `src/` and `scripts/` is still an empty placeholder. Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
+Phase 01 (foundation) is complete and produced all governing documents. Phase 02 is in progress: the runners in `scripts/` work, and `src/NeovimBootstrap.psm1` holds only wrapper stubs that throw "not implemented". `src/bootstrap.ps1` and the files under `src/config/` are still empty placeholders. Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
 
 Concepts that shape almost every change:
 
@@ -77,6 +77,10 @@ Checks: PowerShell 5.1 syntax (parsed with the 5.1 parser), no hardcoded user-pr
 JSON files, and UTF-8 without BOM for Markdown, PowerShell, and Lua files. It exits 0 (all passed), 1 (a check
 failed), or 2 (not running in Windows PowerShell 5.1, or the root folder is missing). New checks are added to
 `Get-ValidationCheck` in the script.
+
+Shared test helpers are in `tests/TestHelpers.psm1`. Integration tests that use Neovim or bootstrapper paths call
+`Enter-TestSandbox -TestDrivePath $TestDrive` first, `Assert-TestSandbox` (the isolation guard) before doing anything,
+and `Exit-TestSandbox` in `AfterEach` or `AfterAll`.
 
 Every pull request runs validation and the Unit and Integration suites in GitHub Actions
 (`.github/workflows/pull-request.yml`, ADR-026). See the result with `gh pr checks`, and the log of a failed run with
