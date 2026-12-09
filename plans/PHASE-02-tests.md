@@ -32,11 +32,13 @@ Create test helpers, fixtures, mocks, test execution commands, and initial faili
 
 ### Validation runner — `scripts/Invoke-Validation.ps1`
 - A list of independent checks, each reporting pass/fail with file and line; non-zero exit if any fail.
+- In GitHub Actions, every failure is also written as an error annotation on the file and line of the pull request
+  (#38, instead of SARIF upload).
 - Checks added in this phase:
   - **PowerShell 5.1 syntax (NFR-01):** every `.ps1`/`.psm1`/`.psd1` file parses with the Windows PowerShell 5.1
     parser, which rejects PowerShell 7-only operators.
   - **PSScriptAnalyzer (ADR-027, issue #17):** PSScriptAnalyzer 1.25.0 reports nothing; `tests/` uses
-    `tests/PSScriptAnalyzerSettings.psd1`. Uploading results as SARIF is tracked in #38.
+    `tests/PSScriptAnalyzerSettings.psd1`.
   - **No hardcoded user paths (NFR-03):** no literal user-profile paths such as `C:\Users\<name>`.
   - **Encoding:** Markdown, PowerShell, and Lua files are UTF-8 without a byte order mark.
   - **Documents (issue #16, #24):** relative links between Markdown files resolve to existing files, and anchors on

@@ -22,6 +22,9 @@
 
     The folders .git and TestResults are skipped.
 
+    In GitHub Actions (GITHUB_ACTIONS is 'true'), each failure is also written as an error annotation, which GitHub
+    shows on the file and line in the pull request (issue #38).
+
     Exit codes:
       0  Every check passed.
       1  At least one check failed.
@@ -549,6 +552,45 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
 }
 
+function Test-GitHubActionsRun {
+    <#
+    .SYNOPSIS
+        Returns $true when running in GitHub Actions, which sets GITHUB_ACTIONS to 'true'.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    return ($env:GITHUB_ACTIONS -eq 'true')
+}
+
+function ConvertTo-GitHubAnnotation {
+    <#
+    .SYNOPSIS
+        Returns a GitHub Actions error annotation line, which GitHub shows on the file and line in a pull request
+        (issue #38). Pass a Finding, or a Message for a check that could not run.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $CheckName,
+        [Parameter(Mandatory, ParameterSetName = 'Finding')] [psobject] $Finding,
+        [Parameter(Mandatory, ParameterSetName = 'Message')] [string] $Message
+    )
+
+    # GitHub's escaping: % and line breaks everywhere; also : and , inside property values.
+    $escapeData = { param($Text) $Text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A') }
+    $escapeProperty = { param($Text) (& $escapeData $Text).Replace(':', '%3A').Replace(',', '%2C') }
+
+    $title = & $escapeProperty $CheckName
+    if ($PSCmdlet.ParameterSetName -eq 'Finding') {
+        $file = & $escapeProperty $Finding.Path.Replace('\', '/')
+        return '::error file={0},line={1},title={2}::{3}' -f $file, $Finding.Line, $title,
+            (& $escapeData $Finding.Message)
+    }
+    return '::error title={0}::{1}' -f $title, (& $escapeData $Message)
+}
+
 function Invoke-Validation {
     <#
     .SYNOPSIS
@@ -570,6 +612,7 @@ function Invoke-Validation {
         return 2
     }
 
+    $annotate = Test-GitHubActionsRun
     $failedCount = 0
     foreach ($check in Get-ValidationCheck) {
         try {
@@ -585,12 +628,19 @@ function Invoke-Validation {
             $failedCount++
             Write-ValidationLine -Message "FAIL  $($check.Name)"
             Write-ValidationLine -Message "      The check could not run: $errorMessage"
+            if ($annotate) {
+                Write-ValidationLine -Message (ConvertTo-GitHubAnnotation -CheckName $check.Name `
+                        -Message "The check could not run: $errorMessage")
+            }
         }
         elseif ($findings.Count -gt 0) {
             $failedCount++
             Write-ValidationLine -Message "FAIL  $($check.Name)"
             foreach ($finding in $findings) {
                 Write-ValidationLine -Message ('      {0}:{1}: {2}' -f $finding.Path, $finding.Line, $finding.Message)
+                if ($annotate) {
+                    Write-ValidationLine -Message (ConvertTo-GitHubAnnotation -CheckName $check.Name -Finding $finding)
+                }
             }
         }
         else {

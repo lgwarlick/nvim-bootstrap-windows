@@ -490,6 +490,26 @@ Describe 'Test-DocumentId' {
     }
 }
 
+Describe 'Test-GitHubActionsRun' {
+    BeforeEach {
+        $script:savedGitHubActions = $env:GITHUB_ACTIONS
+    }
+
+    AfterEach {
+        $env:GITHUB_ACTIONS = $script:savedGitHubActions
+    }
+
+    It 'returns <Expected> when GITHUB_ACTIONS is <Label>' -ForEach @(
+        @{ Label = 'true'; Value = 'true'; Expected = $true }
+        @{ Label = 'unset'; Value = $null; Expected = $false }
+        @{ Label = 'false'; Value = 'false'; Expected = $false }
+    ) {
+        $env:GITHUB_ACTIONS = $Value
+
+        Test-GitHubActionsRun | Should -Be $Expected
+    }
+}
+
 Describe 'Get-ValidationFile' {
     It 'skips the .git and TestResults folders' {
         $root = New-FixtureRoot
@@ -504,10 +524,66 @@ Describe 'Get-ValidationFile' {
     }
 }
 
+Describe 'ConvertTo-GitHubAnnotation' {
+    It 'builds an error annotation with a forward-slash path, the line, and the check as title' {
+        $finding = New-ValidationFinding -Path 'scripts\Bad.ps1' -Line 2 -Message 'Unexpected token.'
+
+        ConvertTo-GitHubAnnotation -CheckName 'PowerShell 5.1 syntax' -Finding $finding |
+            Should -Be '::error file=scripts/Bad.ps1,line=2,title=PowerShell 5.1 syntax::Unexpected token.'
+    }
+
+    It 'escapes characters that GitHub treats as separators' {
+        $finding = New-ValidationFinding -Path 'docs\a,b.md' -Line 1 -Message "100% done`r`nnext line"
+
+        ConvertTo-GitHubAnnotation -CheckName 'Links: a, b' -Finding $finding |
+            Should -Be '::error file=docs/a%2Cb.md,line=1,title=Links%3A a%2C b::100%25 done%0D%0Anext line'
+    }
+
+    It 'builds an annotation without a file for a check that could not run' {
+        ConvertTo-GitHubAnnotation -CheckName 'UTF-8 without BOM' -Message 'The check could not run: disk read failed' |
+            Should -Be '::error title=UTF-8 without BOM::The check could not run: disk read failed'
+    }
+}
+
 Describe 'Invoke-Validation' {
     BeforeEach {
         Mock Write-ValidationLine { }
         Mock Test-WindowsPowerShellHost { $true }
+        # Pinned, so the tests behave the same locally and in GitHub Actions.
+        Mock Test-GitHubActionsRun { $false }
+    }
+
+    It 'also writes a GitHub annotation for each finding when running in GitHub Actions' {
+        Mock Test-GitHubActionsRun { $true }
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'scripts\Bad.ps1' -Content "`$a = 1`r`n`$b = `$a ?? 1`r`n"
+
+        Invoke-Validation -Root $root | Should -Be 1
+
+        Should -Invoke Write-ValidationLine -ParameterFilter { $Message -like '*scripts\Bad.ps1:2: *' }
+        Should -Invoke Write-ValidationLine -ParameterFilter {
+            $Message -like '::error file=scripts/Bad.ps1,line=2,title=PowerShell 5.1 syntax::*'
+        }
+    }
+
+    It 'writes a GitHub annotation for a check that could not run, in GitHub Actions' {
+        Mock Test-GitHubActionsRun { $true }
+        Mock Test-FileEncoding { throw 'disk read failed' }
+
+        Invoke-Validation -Root (New-FixtureRoot) | Should -Be 1
+
+        Should -Invoke Write-ValidationLine -Times 1 -Exactly -ParameterFilter {
+            $Message -eq '::error title=UTF-8 without BOM::The check could not run: disk read failed'
+        }
+    }
+
+    It 'writes no GitHub annotations outside GitHub Actions' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'scripts\Bad.ps1' -Content "`$b = `$a ?? 1`r`n"
+
+        Invoke-Validation -Root $root | Should -Be 1
+
+        Should -Invoke Write-ValidationLine -Times 0 -ParameterFilter { $Message -like '::*' }
     }
 
     It 'returns 0 and reports every check as passed when all checks pass' {

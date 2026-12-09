@@ -72,7 +72,8 @@ implementation are tagged `NotImplemented` and are excluded by default (see PHAS
 scripts\Invoke-Validation.ps1                               # static checks over the repository
 ```
 
-Validation runs every check and prints `PASS` or `FAIL` for each, listing failures as `<file>:<line>: <message>`.
+Validation runs every check and prints `PASS` or `FAIL` for each, listing failures as `<file>:<line>: <message>`; in
+GitHub Actions each failure is also an `::error` annotation on the pull request's file and line.
 Checks: PowerShell 5.1 syntax (parsed with the 5.1 parser), PSScriptAnalyzer 1.25.0 with the default rules (ADR-027;
 files under `tests/` use `tests/PSScriptAnalyzerSettings.psd1`; suppress anything else per function with a
 `Justification`), no hardcoded user-profile paths in PowerShell, Lua, and JSON files, UTF-8 without BOM for Markdown, PowerShell, and Lua files, relative Markdown links (and anchors) that
