@@ -197,7 +197,22 @@ function Test-ScriptAnalyzer {
         if ($file.Path.StartsWith('tests\') -and (Test-Path -LiteralPath $testSettings -PathType Leaf)) {
             $arguments.Settings = $testSettings
         }
-        foreach ($record in Invoke-ScriptAnalyzer @arguments) {
+        # PSScriptAnalyzer 1.25.0 sometimes throws a NullReferenceException on the first module file of a run: its
+        # rules run on parallel threads and share command metadata that is not thread-safe on first use. Such a
+        # failure is retried; any other error, or a third failure, stops the check.
+        $records = @()
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                $records = @(Invoke-ScriptAnalyzer @arguments)
+                break
+            }
+            catch {
+                if ($attempt -eq 3 -or $_.Exception -isnot [System.NullReferenceException]) {
+                    throw
+                }
+            }
+        }
+        foreach ($record in $records) {
             New-ValidationFinding -Path $file.Path -Line $record.Line `
                 -Message ('{0}: {1}' -f $record.RuleName, $record.Message)
         }

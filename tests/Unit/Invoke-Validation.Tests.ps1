@@ -259,6 +259,44 @@ Describe 'Test-ScriptAnalyzer' {
         @(Test-ScriptAnalyzer -Root $root).Count | Should -Be 0
     }
 
+    # PSScriptAnalyzer 1.25.0 sometimes throws a NullReferenceException on the first module file of a run: its rules
+    # run on parallel threads and share command metadata that is not thread-safe on first use.
+    It 'retries a file when PSScriptAnalyzer itself fails intermittently' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\Thing.psm1' -Content "'a'`r`n"
+        $script:analyzerCalls = 0
+        Mock Invoke-ScriptAnalyzer {
+            $script:analyzerCalls++
+            if ($script:analyzerCalls -eq 1) {
+                throw (New-Object System.NullReferenceException)
+            }
+        }
+
+        @(Test-ScriptAnalyzer -Root $root).Count | Should -Be 0
+
+        Should -Invoke Invoke-ScriptAnalyzer -Times 2 -Exactly
+    }
+
+    It 'fails after three attempts when PSScriptAnalyzer keeps failing' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\Thing.psm1' -Content "'a'`r`n"
+        Mock Invoke-ScriptAnalyzer { throw (New-Object System.NullReferenceException) }
+
+        { Test-ScriptAnalyzer -Root $root } | Should -Throw
+
+        Should -Invoke Invoke-ScriptAnalyzer -Times 3 -Exactly
+    }
+
+    It 'does not retry other errors' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\Thing.psm1' -Content "'a'`r`n"
+        Mock Invoke-ScriptAnalyzer { throw 'settings file is invalid' }
+
+        { Test-ScriptAnalyzer -Root $root } | Should -Throw -ExpectedMessage '*settings file is invalid*'
+
+        Should -Invoke Invoke-ScriptAnalyzer -Times 1 -Exactly
+    }
+
     It 'stops with the install command when PSScriptAnalyzer 1.25.0 is not installed' {
         Mock Get-Module { } -ParameterFilter { $ListAvailable }
 
