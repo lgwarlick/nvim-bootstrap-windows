@@ -35,6 +35,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-024](#adr-024-all-checks-and-approvals-before-any-install) | All checks and approvals before any install | Superseded by ADR-025 |
 | [ADR-025](#adr-025-all-checks-before-any-install-wait-for-neovim-to-close) | All checks before any install; wait for Neovim to close | Accepted |
 | [ADR-026](#adr-026-github-actions-checks-pull-requests) | GitHub Actions checks pull requests | Accepted |
+| [ADR-027](#adr-027-psscriptanalyzer-for-powershell-static-analysis) | PSScriptAnalyzer for PowerShell static analysis | Accepted |
 
 ---
 
@@ -377,3 +378,22 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Consequences:** Auto-merge waits for the same checks that run locally. The runner is Windows Server, not
   Windows 11, so a passing check does not replace the release compatibility check on the reference test device.
   Rejected: a documents-only check, and no CI (merges always manual).
+
+## ADR-027: PSScriptAnalyzer for PowerShell static analysis
+
+- **Status:** Accepted (2026-11-25; details 2026-12-08). Decided in issue #17.
+- **Context:** The only PowerShell check was the 5.1 parser, which finds syntax errors but not unsafe or
+  non-idiomatic code. CodeQL does not analyze PowerShell. PSScriptAnalyzer is the standard PowerShell linter and runs
+  on Windows PowerShell 5.1.
+- **Decision:**
+  - PSScriptAnalyzer **1.25.0** exactly (PSGallery, 2026-03-20), installed in CurrentUser scope as a development
+    prerequisite, like Pester (ADR-013, NFR-07). The bootstrapper never installs or uses it.
+  - `scripts/Invoke-Validation.ps1` runs it over every PowerShell file, so it gates every pull request through CI
+    (ADR-026). The CI job installs the same version.
+  - The default rule set applies. Files under `tests/` use `tests/PSScriptAnalyzerSettings.psd1`, which excludes
+    only `PSUseDeclaredVarsMoreThanAssignments`: Pester shares `BeforeAll`/`BeforeEach` variables with `It` blocks,
+    which the analyzer cannot see. Each exclusion there, and each per-function suppression elsewhere, states its
+    reason.
+- **Consequences:** A finding fails validation and therefore the required pull request check. Moving to a newer
+  version is a decision of its own, because new rules can fail existing code. Uploading results to GitHub code
+  scanning as SARIF is tracked separately (#38). Rejected: relying on the parser check and code review alone.

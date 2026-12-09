@@ -35,6 +35,8 @@ Create test helpers, fixtures, mocks, test execution commands, and initial faili
 - Checks added in this phase:
   - **PowerShell 5.1 syntax (NFR-01):** every `.ps1`/`.psm1`/`.psd1` file parses with the Windows PowerShell 5.1
     parser, which rejects PowerShell 7-only operators.
+  - **PSScriptAnalyzer (ADR-027, issue #17):** PSScriptAnalyzer 1.25.0 reports nothing; `tests/` uses
+    `tests/PSScriptAnalyzerSettings.psd1`. Uploading results as SARIF is tracked in #38.
   - **No hardcoded user paths (NFR-03):** no literal user-profile paths such as `C:\Users\<name>`.
   - **Encoding:** Markdown, PowerShell, and Lua files are UTF-8 without a byte order mark.
   - **Documents (issue #16, #24):** relative links between Markdown files resolve to existing files, and anchors on
@@ -92,7 +94,8 @@ Written against the function names in ARCHITECTURE.md, covering Phase 03's requi
 ## Out of Scope
 - Implementing any bootstrapper behavior beyond the stubs above.
 - The release compatibility check itself (Phase 05).
-- PSScriptAnalyzer or any other new tool: adding one requires approval and a COMPATIBILITY.md entry.
+- Any new tool other than PSScriptAnalyzer (approved in #17, ADR-027): adding one requires approval and a
+  COMPATIBILITY.md entry.
 - Installing Pester without the owner's approval.
 
 ## Test Requirements

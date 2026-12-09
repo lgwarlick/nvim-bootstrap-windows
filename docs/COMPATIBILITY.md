@@ -60,6 +60,7 @@ Used as-is; never installed or replaced by the bootstrapper.
 | Component | Version | Reference |
 |---|---|---|
 | Pester | 5.9.1 exactly, CurrentUser scope | ADR-013, NFR-07 |
+| PSScriptAnalyzer | 1.25.0 exactly, CurrentUser scope | ADR-027, NFR-07 |
 
 ## Release compatibility check
 

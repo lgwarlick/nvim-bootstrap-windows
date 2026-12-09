@@ -20,6 +20,11 @@ function Invoke-WinGet {
     .PARAMETER Version
         The exact package version, for show and install.
     #>
+    # Stub (Phase 03 implements it and removes these suppressions).
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
+        Justification = 'Stub: the parameters define the interface that tests mock.')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '',
+        Justification = 'Stub: Phase 03 decides how -WhatIf reaches this wrapper.')]
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)]
@@ -46,6 +51,9 @@ function Invoke-NeovimHeadless {
     .PARAMETER TimeoutSeconds
         How long Neovim may run before the call fails. Every caller chooses its own limit.
     #>
+    # Stub (Phase 03 implements it and removes this suppression).
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
+        Justification = 'Stub: the parameters define the interface that tests mock.')]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]

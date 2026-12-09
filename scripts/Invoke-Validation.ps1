@@ -10,6 +10,8 @@
     Checks:
       PowerShell 5.1 syntax    Every .ps1, .psm1, and .psd1 file parses with the Windows PowerShell 5.1 parser,
                                which rejects PowerShell 7-only syntax (NFR-01).
+      PSScriptAnalyzer         PSScriptAnalyzer 1.25.0 reports nothing for any PowerShell file (ADR-027). Files
+                               under tests\ use tests\PSScriptAnalyzerSettings.psd1; others the default rules.
       No hardcoded user paths  No PowerShell, Lua, or JSON file contains a literal user-profile path such as
                                C:\Users\<name> (NFR-03).
       UTF-8 without BOM        Markdown, PowerShell, and Lua files are valid UTF-8 without a byte order mark.
@@ -46,6 +48,7 @@ if (-not $Root) {
 
 $script:SkippedFolders = @('.git', 'TestResults')
 $script:PowerShellExtensions = @('.ps1', '.psm1', '.psd1')
+$script:ScriptAnalyzerVersion = [version] '1.25.0'
 
 # A drive letter, \Users\ or /Users/, then a name. A name starting with a character that marks a placeholder or a
 # variable (<name>, $env:USERNAME, %USERNAME%) is not a literal path.
@@ -92,6 +95,12 @@ function Test-WindowsPowerShellHost {
 }
 
 function New-ValidationFinding {
+    <#
+    .SYNOPSIS
+        Returns one validation finding: a file, a line, and a message.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Only builds and returns an object; changes nothing.')]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Path,
@@ -158,6 +167,54 @@ function Test-PowerShellSyntax {
         foreach ($parseError in $errors) {
             New-ValidationFinding -Path $file.Path -Line $parseError.Extent.StartLineNumber `
                 -Message $parseError.Message
+        }
+    }
+}
+
+function Test-ScriptAnalyzer {
+    <#
+    .SYNOPSIS
+        Returns a finding for every PSScriptAnalyzer 1.25.0 result in the PowerShell files under Root (ADR-027).
+        Files under tests\ use the settings in tests\PSScriptAnalyzerSettings.psd1; all other files use the
+        default rules. Throws with the install command when that version is not installed.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $available = @(Get-Module -ListAvailable -Name PSScriptAnalyzer |
+        Where-Object { $_.Version -eq $script:ScriptAnalyzerVersion })
+    if ($available.Count -eq 0) {
+        throw ("PSScriptAnalyzer {0} is not installed. Install it with: Install-Module -Name PSScriptAnalyzer " +
+            "-RequiredVersion {0} -Repository PSGallery -Scope CurrentUser") -f $script:ScriptAnalyzerVersion
+    }
+    Import-Module -Name PSScriptAnalyzer -RequiredVersion $script:ScriptAnalyzerVersion
+
+    $testSettings = Join-Path $Root 'tests\PSScriptAnalyzerSettings.psd1'
+    foreach ($file in Get-ValidationFile -Root $Root -Extension $script:PowerShellExtensions) {
+        $arguments = @{ Path = $file.FullName }
+        if ($file.Path.StartsWith('tests\') -and (Test-Path -LiteralPath $testSettings -PathType Leaf)) {
+            $arguments.Settings = $testSettings
+        }
+        # PSScriptAnalyzer 1.25.0 sometimes throws a NullReferenceException on the first module file of a run: its
+        # rules run on parallel threads and share command metadata that is not thread-safe on first use. Such a
+        # failure is retried; any other error, or a third failure, stops the check.
+        $records = @()
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                $records = @(Invoke-ScriptAnalyzer @arguments)
+                break
+            }
+            catch {
+                if ($attempt -eq 3 -or $_.Exception -isnot [System.NullReferenceException]) {
+                    throw
+                }
+            }
+        }
+        foreach ($record in $records) {
+            New-ValidationFinding -Path $file.Path -Line $record.Line `
+                -Message ('{0}: {1}' -f $record.RuleName, $record.Message)
         }
     }
 }
@@ -479,12 +536,13 @@ function Get-ValidationCheck {
     <#
     .SYNOPSIS
         Returns the checks to run, in order. Each check has a Name and the Command that returns its findings.
-        Later checks (PSScriptAnalyzer, documents-vs-data checks) are added to this list.
+        Later checks (documents-vs-data checks) are added to this list.
     #>
     [CmdletBinding()]
     param()
 
     [pscustomobject] @{ Name = 'PowerShell 5.1 syntax'; Command = 'Test-PowerShellSyntax' }
+    [pscustomobject] @{ Name = 'PSScriptAnalyzer'; Command = 'Test-ScriptAnalyzer' }
     [pscustomobject] @{ Name = 'No hardcoded user paths'; Command = 'Test-HardcodedUserPath' }
     [pscustomobject] @{ Name = 'UTF-8 without BOM'; Command = 'Test-FileEncoding' }
     [pscustomobject] @{ Name = 'Markdown links'; Command = 'Test-MarkdownLink' }

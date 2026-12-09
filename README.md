@@ -45,14 +45,16 @@ Contributors and agents: start with [AGENTS.md](AGENTS.md).
 
 ## Development prerequisites
 
-Contributors only; the bootstrapper itself never installs or changes Pester (NFR-07).
+Contributors only; the bootstrapper itself never installs or changes Pester or PSScriptAnalyzer (NFR-07, ADR-027).
 
 The tests need **Pester 5.9.1** (ADR-013), installed for the current user side by side with the Pester 3.4.0 that
-ships with Windows. Leave 3.4.0 in place. In **Windows PowerShell 5.1** (`powershell.exe`, not PowerShell 7):
+ships with Windows. Leave 3.4.0 in place. Validation needs **PSScriptAnalyzer 1.25.0** (ADR-027). In
+**Windows PowerShell 5.1** (`powershell.exe`, not PowerShell 7):
 
 ```powershell
 Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force
 Install-Module -Name Pester -RequiredVersion 5.9.1 -Repository PSGallery -Scope CurrentUser -SkipPublisherCheck -Force
+Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Repository PSGallery -Scope CurrentUser -Force
 Get-Module -Name Pester -ListAvailable    # lists 5.9.1 and 3.4.0
 ```
 
@@ -62,7 +64,8 @@ Get-Module -Name Pester -ListAvailable    # lists 5.9.1 and 3.4.0
   Pester 5, and the publisher check would otherwise block the install.
 - `-Force` also skips the prompt about installing from the untrusted PSGallery repository.
 
-Run the tests with `scripts\Invoke-Tests.ps1`; all options are in [CLAUDE.md](CLAUDE.md) ("Commands").
+Run the tests with `scripts\Invoke-Tests.ps1` and the static checks with `scripts\Invoke-Validation.ps1`; all options
+are in [CLAUDE.md](CLAUDE.md) ("Commands").
 
 ## License
 
