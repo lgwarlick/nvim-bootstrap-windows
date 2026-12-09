@@ -74,9 +74,11 @@ scripts\Invoke-Validation.ps1                               # static checks over
 
 Validation runs every check and prints `PASS` or `FAIL` for each, listing failures as `<file>:<line>: <message>`.
 Checks: PowerShell 5.1 syntax (parsed with the 5.1 parser), no hardcoded user-profile paths in PowerShell, Lua, and
-JSON files, and UTF-8 without BOM for Markdown, PowerShell, and Lua files. It exits 0 (all passed), 1 (a check
-failed), or 2 (not running in Windows PowerShell 5.1, or the root folder is missing). New checks are added to
-`Get-ValidationCheck` in the script.
+JSON files, UTF-8 without BOM for Markdown, PowerShell, and Lua files, relative Markdown links (and anchors) that
+resolve, and FR-, NFR-, and ADR- references (in Markdown, PowerShell, Lua, and YAML files) that name an ID defined in
+REQUIREMENTS.md or DECISIONS.md; build a deliberately undefined ID from parts in tests. It exits 0 (all passed), 1
+(a check failed), or 2 (not running in Windows PowerShell 5.1, or the root folder is missing). New checks are added
+to `Get-ValidationCheck` in the script.
 
 Shared test helpers are in `tests/TestHelpers.psm1`. Integration tests that use Neovim or bootstrapper paths call
 `Enter-TestSandbox -TestDrivePath $TestDrive` first, `Assert-TestSandbox` (the isolation guard) before doing anything,

@@ -199,6 +199,191 @@ Describe 'Test-FileEncoding' {
     }
 }
 
+Describe 'Test-MarkdownLink' {
+    It 'passes links to existing files and folders, resolved from the linking file' {
+        $root = New-FixtureRoot
+        Write-FixtureText $root 'README.md' "See [docs](docs/GUIDE.md), [plans](plans/) and ![logo](img/logo.png).`n"
+        Write-FixtureText $root 'docs\GUIDE.md' "Back to [readme](../README.md) or [roadmap](../plans/ROADMAP.md).`n"
+        Write-FixtureText $root 'plans\ROADMAP.md' "# Roadmap`n"
+        Write-FixtureText $root 'img\logo.png' 'x'
+
+        @(Test-MarkdownLink -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes a target with an encoded space and a link title' {
+        $root = New-FixtureRoot
+        Write-FixtureText $root 'README.md' "[a](my%20notes.md) and [b](GUIDE.md `"The guide`")`n"
+        Write-FixtureText $root 'my notes.md' "a`n"
+        Write-FixtureText $root 'GUIDE.md' "a`n"
+
+        @(Test-MarkdownLink -Root $root).Count | Should -Be 0
+    }
+
+    It 'ignores external links, fenced code blocks, and inline code' {
+        $root = New-FixtureRoot
+        $content = @(
+            '[site](https://example.com/missing.md) [mail](mailto:someone@example.com)'
+            '```text'
+            '[in a fence](missing-in-fence.md)'
+            '```'
+            'Write `[like this](missing-in-code.md)` in a link.'
+        ) -join "`n"
+        Write-FixtureText $root 'README.md' $content
+
+        @(Test-MarkdownLink -Root $root).Count | Should -Be 0
+    }
+
+    It 'fails on a link to a missing file with file and line' {
+        $root = New-FixtureRoot
+        Write-FixtureText $root 'docs\GUIDE.md' "# Guide`n`nRead [the plan](../plans/MISSING.md) first.`n"
+
+        $findings = @(Test-MarkdownLink -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\GUIDE.md'
+        $findings[0].Line | Should -Be 3
+        $findings[0].Message | Should -BeLike '*../plans/MISSING.md*'
+    }
+
+    It 'fails on a reference-style link definition whose target is missing' {
+        $root = New-FixtureRoot
+        Write-FixtureText $root 'README.md' "See [the guide][guide].`n`n[guide]: docs/MISSING.md`n"
+
+        $findings = @(Test-MarkdownLink -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Line | Should -Be 3
+    }
+
+    It 'passes anchors that match a heading in the same file or another file' {
+        $root = New-FixtureRoot
+        $decisions = @(
+            '# Decisions'
+            '- [ADR-004](#adr-004-neovim-012x-with-nvim-treesitter-main)'
+            '## ADR-004: Neovim 0.12.x with nvim-treesitter `main`'
+            '## Notes'
+            '## Notes'
+        ) -join "`n"
+        Write-FixtureText $root 'docs\DECISIONS.md' $decisions
+        $architecture = "## Step 0 " + [char] 0x2014 + " Preflight`n## Execution flow`n"
+        Write-FixtureText $root 'docs\ARCHITECTURE.md' $architecture
+        $links = '[a](ARCHITECTURE.md#execution-flow) [b](ARCHITECTURE.md#step-0--preflight) ' +
+            '[c](DECISIONS.md#notes-1)'
+        Write-FixtureText $root 'docs\ROLLBACK.md' "$links`n"
+
+        @(Test-MarkdownLink -Root $root).Count | Should -Be 0
+    }
+
+    It 'fails on an anchor that no heading produces' {
+        $root = New-FixtureRoot
+        Write-FixtureText $root 'docs\ARCHITECTURE.md' "## Execution flow`n"
+        Write-FixtureText $root 'docs\ROLLBACK.md' "line 1`n[a](ARCHITECTURE.md#execution-flows) [b](#missing)`n"
+
+        $findings = @(Test-MarkdownLink -Root $root)
+
+        $findings.Count | Should -Be 2
+        $findings[0].Line | Should -Be 2
+        $findings[0].Message | Should -BeLike '*#execution-flows*'
+        $findings[1].Message | Should -BeLike '*#missing*'
+    }
+
+    It 'ignores anchors on targets that are not Markdown' {
+        $root = New-FixtureRoot
+        Write-FixtureText $root 'src\Script.ps1' "'a'`n"
+        Write-FixtureText $root 'README.md' "[a](src/Script.ps1#L1)`n"
+
+        @(Test-MarkdownLink -Root $root).Count | Should -Be 0
+    }
+}
+
+# IDs that the repository does not define are built from parts, because this file is itself checked.
+Describe 'Test-DocumentId' {
+    BeforeAll {
+        $script:FutureId = 'FR-' + '99'
+    }
+
+    BeforeEach {
+        $root = New-FixtureRoot
+        $requirements = @(
+            '# Requirements'
+            '| ID | Requirement |'
+            '|---|---|'
+            '| FR-01 | Install things. See ADR-001. |'
+            "| NFR-02 | Run elevated. A future $script:FutureId is not defined by this mention. |"
+        ) -join "`n"
+        Write-FixtureText $root 'docs\REQUIREMENTS.md' $requirements
+        Write-FixtureText $root 'docs\DECISIONS.md' "# Decisions`n`n## ADR-001: First decision`n`nSee NFR-02.`n"
+    }
+
+    It 'passes references to IDs defined in REQUIREMENTS.md and DECISIONS.md' {
+        Write-FixtureText $root 'plans\ROADMAP.md' "Covers FR-01, NFR-02 (ADR-001).`n"
+
+        $findings = @(Test-DocumentId -Root $root)
+
+        @($findings | Where-Object { $_.Path -ne 'docs\REQUIREMENTS.md' }).Count | Should -Be 0
+    }
+
+    It 'fails on an undefined <Id> with file, line, and the ID' -ForEach @(
+        @{ Id = 'FR-02' }
+        @{ Id = 'NFR-01' }
+        @{ Id = 'ADR-002' }
+        @{ Id = 'FR-' + '1' }
+    ) {
+        Write-FixtureText $root 'plans\ROADMAP.md' "# Roadmap`n`nCovers $Id.`n"
+
+        $findings = @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'plans\ROADMAP.md' })
+
+        $findings.Count | Should -Be 1
+        $findings[0].Line | Should -Be 3
+        $findings[0].Message | Should -BeLike "*$Id*"
+    }
+
+    It 'does not count a mention in a requirement description as a definition' {
+        $findings = @(Test-DocumentId -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\REQUIREMENTS.md'
+        $findings[0].Line | Should -Be 5
+        $findings[0].Message | Should -BeLike "*$script:FutureId*"
+    }
+
+    It 'ignores IDs in fenced code blocks in Markdown files' {
+        $ids = ('FR-' + '77') + ' and ' + ('ADR-' + '777')
+        Write-FixtureText $root 'README.md' "``````text`n$ids`n```````n"
+
+        @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'README.md' }).Count | Should -Be 0
+    }
+
+    It 'fails on an undefined ID in a <Extension> file with file and line' -ForEach @(
+        @{ Extension = '.ps1' }
+        @{ Extension = '.psm1' }
+        @{ Extension = '.psd1' }
+        @{ Extension = '.lua' }
+        @{ Extension = '.yml' }
+    ) {
+        Write-FixtureText $root "src\Code$Extension" "first line FR-01`nsecond line $script:FutureId`n"
+
+        $findings = @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq "src\Code$Extension" })
+
+        $findings.Count | Should -Be 1
+        $findings[0].Line | Should -Be 2
+        $findings[0].Message | Should -BeLike "*$script:FutureId*"
+    }
+
+    It 'ignores file types it does not cover' {
+        Write-FixtureText $root 'notes.txt' "$script:FutureId`n"
+
+        @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'notes.txt' }).Count | Should -Be 0
+    }
+
+    It 'fails on every reference when REQUIREMENTS.md and DECISIONS.md are missing' {
+        $bare = New-FixtureRoot
+        Write-FixtureText $bare 'README.md' "FR-01 and ADR-001`n"
+
+        @(Test-DocumentId -Root $bare).Count | Should -Be 2
+    }
+}
+
 Describe 'Get-ValidationFile' {
     It 'skips the .git and TestResults folders' {
         $root = New-FixtureRoot

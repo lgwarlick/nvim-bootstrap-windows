@@ -13,6 +13,10 @@
       No hardcoded user paths  No PowerShell, Lua, or JSON file contains a literal user-profile path such as
                                C:\Users\<name> (NFR-03).
       UTF-8 without BOM        Markdown, PowerShell, and Lua files are valid UTF-8 without a byte order mark.
+      Markdown links           Relative links in Markdown files point to files or folders that exist, and anchors
+                               on Markdown targets match a heading there.
+      Requirement and          Every FR-, NFR-, and ADR- ID mentioned in a Markdown, PowerShell, Lua, or YAML file
+      decision IDs             is defined in docs/REQUIREMENTS.md (table rows) or docs/DECISIONS.md (headings).
 
     The folders .git and TestResults are skipped.
 
@@ -240,11 +244,242 @@ function Test-FileEncoding {
     }
 }
 
+function Get-MarkdownLine {
+    <#
+    .SYNOPSIS
+        Returns the lines of a Markdown file that are outside fenced code blocks. Each result has Number (1-based)
+        and Text.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $fence = $null
+    $number = 0
+    foreach ($text in [System.IO.File]::ReadAllLines($Path)) {
+        $number++
+        $match = [regex]::Match($text, '^ {0,3}(`{3,}|~{3,})')
+        if ($null -eq $fence) {
+            if ($match.Success) {
+                $fence = $match.Groups[1].Value
+                continue
+            }
+            [pscustomobject] @{ Number = $number; Text = $text }
+        }
+        elseif ($match.Success -and $match.Groups[1].Value[0] -eq $fence[0] -and
+            $match.Groups[1].Value.Length -ge $fence.Length -and
+            $text.Trim().Length -eq $match.Groups[1].Value.Length) {
+            $fence = $null
+        }
+    }
+}
+
+function ConvertTo-HeadingAnchor {
+    <#
+    .SYNOPSIS
+        Returns the anchor GitHub generates for a heading: lower case, punctuation removed, spaces turned into
+        hyphens. Duplicate suffixes (-1, -2) are added by Get-MarkdownAnchor.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Text
+    )
+
+    $slug = $Text.ToLowerInvariant() -replace '[^\p{L}\p{M}\p{N}\p{Pc} -]', ''
+    return $slug.Replace(' ', '-')
+}
+
+function Get-MarkdownAnchor {
+    <#
+    .SYNOPSIS
+        Returns the anchors a Markdown file defines: one per heading, as GitHub generates them, and any explicit
+        id or name attribute in HTML.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $counts = @{}
+    foreach ($line in Get-MarkdownLine -Path $Path) {
+        $heading = [regex]::Match($line.Text, '^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$')
+        if ($heading.Success) {
+            $anchor = ConvertTo-HeadingAnchor -Text $heading.Groups[1].Value
+            if ($counts.ContainsKey($anchor)) {
+                $counts[$anchor]++
+                '{0}-{1}' -f $anchor, $counts[$anchor]
+            }
+            else {
+                $counts[$anchor] = 0
+                $anchor
+            }
+        }
+        foreach ($html in [regex]::Matches($line.Text, '<[a-zA-Z][^>]*\s(?:id|name)\s*=\s*"([^"]+)"')) {
+            $html.Groups[1].Value
+        }
+    }
+}
+
+function Get-MarkdownLinkTarget {
+    <#
+    .SYNOPSIS
+        Returns the link targets on one line of Markdown: inline links, images, and reference definitions.
+        Inline code is skipped.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Text
+    )
+
+    $withoutCode = [regex]::Replace($Text, '(`+).*?\1', '')
+
+    $definition = [regex]::Match($withoutCode, '^ {0,3}\[[^\]]+\]:[ \t]*(<[^>]*>|\S+)')
+    if ($definition.Success) {
+        $definition.Groups[1].Value.Trim('<', '>')
+    }
+    $inlinePattern = '!?\[[^\]]*\]\([ \t]*(<[^>]*>|[^)\s]+)(?:[ \t]+"[^"]*")?[ \t]*\)'
+    foreach ($link in [regex]::Matches($withoutCode, $inlinePattern)) {
+        $link.Groups[1].Value.Trim('<', '>')
+    }
+}
+
+function Test-MarkdownLink {
+    <#
+    .SYNOPSIS
+        Returns a finding for every relative link in the Markdown files under Root whose target does not exist, or
+        whose anchor matches no heading in the target Markdown file. External links (with a scheme such as https:)
+        and links in code are skipped.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $rootPath = (Resolve-Path -LiteralPath $Root).ProviderPath.TrimEnd('\')
+    $anchorCache = @{}
+
+    foreach ($file in Get-ValidationFile -Root $Root -Extension '.md') {
+        $folder = Split-Path -Parent $file.FullName
+        foreach ($line in Get-MarkdownLine -Path $file.FullName) {
+            foreach ($target in Get-MarkdownLinkTarget -Text $line.Text) {
+                if ($target -match '^[a-zA-Z][a-zA-Z0-9+.-]*:') {
+                    continue
+                }
+
+                $hashIndex = $target.IndexOf('#')
+                $pathPart = if ($hashIndex -ge 0) { $target.Substring(0, $hashIndex) } else { $target }
+                $anchor = ''
+                if ($hashIndex -ge 0) {
+                    $anchor = [uri]::UnescapeDataString($target.Substring($hashIndex + 1))
+                }
+
+                if ($pathPart -eq '') {
+                    $resolved = $file.FullName
+                }
+                else {
+                    $relative = [uri]::UnescapeDataString($pathPart).Replace('/', '\')
+                    $base = if ($relative.StartsWith('\')) { $rootPath } else { $folder }
+                    try {
+                        $resolved = [System.IO.Path]::GetFullPath((Join-Path $base $relative.TrimStart('\')))
+                    }
+                    catch {
+                        $resolved = $null
+                    }
+                    if ($null -eq $resolved -or -not ([System.IO.File]::Exists($resolved) -or
+                            [System.IO.Directory]::Exists($resolved))) {
+                        New-ValidationFinding -Path $file.Path -Line $line.Number `
+                            -Message ("Link target '{0}' does not exist." -f $target)
+                        continue
+                    }
+                }
+
+                if ($anchor -eq '' -or [System.IO.Path]::GetExtension($resolved) -ne '.md' -or
+                    -not [System.IO.File]::Exists($resolved)) {
+                    continue
+                }
+                if (-not $anchorCache.ContainsKey($resolved)) {
+                    $anchorCache[$resolved] = @(Get-MarkdownAnchor -Path $resolved)
+                }
+                if ($anchorCache[$resolved] -cnotcontains $anchor) {
+                    New-ValidationFinding -Path $file.Path -Line $line.Number `
+                        -Message ("Link '{0}': no heading or anchor '#{1}' in the target file." -f $target, $anchor)
+                }
+            }
+        }
+    }
+}
+
+function Test-DocumentId {
+    <#
+    .SYNOPSIS
+        Returns a finding for every FR-, NFR-, or ADR- reference in the Markdown, PowerShell, Lua, and YAML files
+        under Root that names an ID no document defines. FR- and NFR- IDs are defined by the first cell of a table
+        row in docs/REQUIREMENTS.md; ADR- IDs by a heading in docs/DECISIONS.md. References in fenced code blocks
+        in Markdown files are skipped.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $defined = New-Object 'System.Collections.Generic.HashSet[string]'
+
+    $requirementsPath = Join-Path $Root 'docs\REQUIREMENTS.md'
+    if (Test-Path -LiteralPath $requirementsPath -PathType Leaf) {
+        foreach ($line in Get-MarkdownLine -Path $requirementsPath) {
+            $row = [regex]::Match($line.Text, '^\s*\|\s*(N?FR-\d+)\s*\|')
+            if ($row.Success) {
+                $defined.Add($row.Groups[1].Value) | Out-Null
+            }
+        }
+    }
+
+    $decisionsPath = Join-Path $Root 'docs\DECISIONS.md'
+    if (Test-Path -LiteralPath $decisionsPath -PathType Leaf) {
+        foreach ($line in Get-MarkdownLine -Path $decisionsPath) {
+            $heading = [regex]::Match($line.Text, '^ {0,3}#{1,6}[ \t]+(ADR-\d+)\b')
+            if ($heading.Success) {
+                $defined.Add($heading.Groups[1].Value) | Out-Null
+            }
+        }
+    }
+
+    $extensions = @('.md') + $script:PowerShellExtensions + @('.lua', '.yml')
+    foreach ($file in Get-ValidationFile -Root $Root -Extension $extensions) {
+        if ($file.Path.EndsWith('.md')) {
+            $lines = Get-MarkdownLine -Path $file.FullName
+        }
+        else {
+            $number = 0
+            $lines = foreach ($text in [System.IO.File]::ReadAllLines($file.FullName)) {
+                $number++
+                [pscustomobject] @{ Number = $number; Text = $text }
+            }
+        }
+
+        foreach ($line in $lines) {
+            foreach ($reference in [regex]::Matches($line.Text, '\b(?:N?FR|ADR)-\d+\b')) {
+                if ($defined.Contains($reference.Value)) {
+                    continue
+                }
+                $document = 'docs/REQUIREMENTS.md'
+                if ($reference.Value.StartsWith('ADR-')) {
+                    $document = 'docs/DECISIONS.md'
+                }
+                New-ValidationFinding -Path $file.Path -Line $line.Number `
+                    -Message ("'{0}' is not defined in {1}." -f $reference.Value, $document)
+            }
+        }
+    }
+}
+
 function Get-ValidationCheck {
     <#
     .SYNOPSIS
         Returns the checks to run, in order. Each check has a Name and the Command that returns its findings.
-        Later checks (PSScriptAnalyzer, documents checks, documents-vs-data checks) are added to this list.
+        Later checks (PSScriptAnalyzer, documents-vs-data checks) are added to this list.
     #>
     [CmdletBinding()]
     param()
@@ -252,6 +487,8 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'PowerShell 5.1 syntax'; Command = 'Test-PowerShellSyntax' }
     [pscustomobject] @{ Name = 'No hardcoded user paths'; Command = 'Test-HardcodedUserPath' }
     [pscustomobject] @{ Name = 'UTF-8 without BOM'; Command = 'Test-FileEncoding' }
+    [pscustomobject] @{ Name = 'Markdown links'; Command = 'Test-MarkdownLink' }
+    [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
 }
 
 function Invoke-Validation {

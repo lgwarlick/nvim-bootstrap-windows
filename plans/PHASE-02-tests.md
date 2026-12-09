@@ -37,6 +37,9 @@ Create test helpers, fixtures, mocks, test execution commands, and initial faili
     parser, which rejects PowerShell 7-only operators.
   - **No hardcoded user paths (NFR-03):** no literal user-profile paths such as `C:\Users\<name>`.
   - **Encoding:** Markdown, PowerShell, and Lua files are UTF-8 without a byte order mark.
+  - **Documents (issue #16, #24):** relative links between Markdown files resolve to existing files, and anchors on
+    Markdown targets to existing headings; every FR-, NFR-, and ADR- reference in a Markdown, PowerShell, Lua, or
+    YAML file names an ID defined in REQUIREMENTS.md or DECISIONS.md.
 - Documents-vs-data consistency checks (ADR-018) are added in the phase that creates each data file (03, 05).
 
 ### Pull request checks — `.github/workflows/pull-request.yml`
