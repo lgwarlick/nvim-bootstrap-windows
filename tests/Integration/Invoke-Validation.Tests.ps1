@@ -33,13 +33,13 @@ BeforeAll {
     }
 
     $goodRoot = Join-Path $TestDrive 'good'
-    Write-SampleFile $goodRoot 'scripts\Good.ps1' "`$path = Join-Path `$env:LOCALAPPDATA 'nvim'`r`n"
-    Write-SampleFile $goodRoot 'docs\README.md' "# Notes`n"
-    Write-SampleFile $goodRoot 'config\init.lua' "-- lua`n"
+    Write-SampleFile -Root $goodRoot -RelativePath 'scripts\Good.ps1' -Content "Join-Path `$env:LOCALAPPDATA 'nvim'`r`n"
+    Write-SampleFile -Root $goodRoot -RelativePath 'docs\README.md' -Content "# Notes`n"
+    Write-SampleFile -Root $goodRoot -RelativePath 'config\init.lua' -Content "-- lua`n"
 
     $badRoot = Join-Path $TestDrive 'bad'
-    Write-SampleFile $badRoot 'scripts\Bad.ps1' "`$a = 1`r`n`$b = `$a ?? 1`r`n"
-    Write-SampleFile $badRoot 'config\init.lua' ("`nlocal p = '" + 'C:' + '\Users\' + "alice'`n")
+    Write-SampleFile -Root $badRoot -RelativePath 'scripts\Bad.ps1' -Content "`$a = 1`r`n`$b = `$a ?? 1`r`n"
+    Write-SampleFile -Root $badRoot -RelativePath 'config\init.lua' -Content ("`nlocal p = '" + 'C:' + '\Users\' + "alice'`n")
     $bomPath = Join-Path $badRoot 'docs\Bom.md'
     New-Item -ItemType Directory -Path (Split-Path -Parent $bomPath) -Force | Out-Null
     [System.IO.File]::WriteAllBytes($bomPath, [byte[]] (0xEF, 0xBB, 0xBF, 0x61, 0x0A))

@@ -13,6 +13,10 @@ BeforeAll {
     $script:UserPath = 'C:' + '\Users\' + 'alice\AppData\Local\nvim'
 
     function New-FixtureRoot {
+        [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+            Justification = 'Creates a folder inside TestDrive only.')]
+        param()
+
         $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $root | Out-Null
         return $root
@@ -26,7 +30,7 @@ BeforeAll {
         [System.IO.File]::WriteAllText($path, $Content, $script:Utf8NoBom)
     }
 
-    function Write-FixtureBytes {
+    function Write-FixtureBinary {
         param([string] $Root, [string] $RelativePath, [byte[]] $Bytes)
 
         $path = Join-Path $Root $RelativePath
@@ -38,9 +42,9 @@ BeforeAll {
 Describe 'Test-PowerShellSyntax' {
     It 'passes PowerShell 5.1 code' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Good.ps1' "if (`$a) { 'yes' } else { 'no' }`r`n"
-        Write-FixtureText $root 'src\Good.psm1' "function Get-Thing { param([string] `$Name) `$Name }`r`n"
-        Write-FixtureText $root 'src\Good.psd1' "@{ ModuleVersion = '0.1.0' }`r`n"
+        Write-FixtureText -Root $root -RelativePath 'Good.ps1' -Content "if (`$a) { 'yes' } else { 'no' }`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Good.psm1' -Content "function Get-Thing { param([string] `$Name) `$Name }`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Good.psd1' -Content "@{ ModuleVersion = '0.1.0' }`r`n"
 
         @(Test-PowerShellSyntax -Root $root).Count | Should -Be 0
     }
@@ -52,7 +56,7 @@ Describe 'Test-PowerShellSyntax' {
         @{ Operator = '?.'; Code = '$b = ${a}?.Name' }
     ) {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'scripts\Bad.ps1' "# line 1`r`n`$a = 1`r`n$Code`r`n"
+        Write-FixtureText -Root $root -RelativePath 'scripts\Bad.ps1' -Content "# line 1`r`n`$a = 1`r`n$Code`r`n"
 
         $findings = @(Test-PowerShellSyntax -Root $root)
 
@@ -64,8 +68,8 @@ Describe 'Test-PowerShellSyntax' {
 
     It 'checks .psm1 and .psd1 files' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Bad.psm1' '$b = $a ?? 1'
-        Write-FixtureText $root 'Bad.psd1' '@{ A = $a ?? 1 }'
+        Write-FixtureText -Root $root -RelativePath 'Bad.psm1' -Content '$b = $a ?? 1'
+        Write-FixtureText -Root $root -RelativePath 'Bad.psd1' -Content '@{ A = $a ?? 1 }'
 
         $paths = @(Test-PowerShellSyntax -Root $root | ForEach-Object { $_.Path } | Sort-Object -Unique)
 
@@ -74,7 +78,7 @@ Describe 'Test-PowerShellSyntax' {
 
     It 'ignores files that are not PowerShell' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'notes.txt' '$b = $a ?? 1'
+        Write-FixtureText -Root $root -RelativePath 'notes.txt' -Content '$b = $a ?? 1'
 
         @(Test-PowerShellSyntax -Root $root).Count | Should -Be 0
     }
@@ -83,8 +87,8 @@ Describe 'Test-PowerShellSyntax' {
 Describe 'Test-HardcodedUserPath' {
     It 'passes paths resolved from the environment' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Good.ps1' "`$path = Join-Path `$env:LOCALAPPDATA 'nvim'`r`n"
-        Write-FixtureText $root 'config\init.lua' "local data = vim.fn.stdpath('data')`n"
+        Write-FixtureText -Root $root -RelativePath 'Good.ps1' -Content "`$path = Join-Path `$env:LOCALAPPDATA 'nvim'`r`n"
+        Write-FixtureText -Root $root -RelativePath 'config\init.lua' -Content "local data = vim.fn.stdpath('data')`n"
 
         @(Test-HardcodedUserPath -Root $root).Count | Should -Be 0
     }
@@ -92,14 +96,14 @@ Describe 'Test-HardcodedUserPath' {
     # Not named after the placeholder: Pester would treat <name> in a test name as a template.
     It 'passes a placeholder user name in angle brackets' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Good.ps1' ("# Never write a path such as C:" + "\Users\<name>`r`n")
+        Write-FixtureText -Root $root -RelativePath 'Good.ps1' -Content ("# Never write a path such as C:" + "\Users\<name>`r`n")
 
         @(Test-HardcodedUserPath -Root $root).Count | Should -Be 0
     }
 
     It 'passes a profile path built from an environment variable' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Good.ps1' ("`$p = `"C:" + "\Users\`$env:USERNAME`"`r`n")
+        Write-FixtureText -Root $root -RelativePath 'Good.ps1' -Content ("`$p = `"C:" + "\Users\`$env:USERNAME`"`r`n")
 
         @(Test-HardcodedUserPath -Root $root).Count | Should -Be 0
     }
@@ -112,7 +116,7 @@ Describe 'Test-HardcodedUserPath' {
         @{ Extension = '.json' }
     ) {
         $root = New-FixtureRoot
-        Write-FixtureText $root "src\Bad$Extension" "first`nsecond '$script:UserPath'`n"
+        Write-FixtureText -Root $root -RelativePath "src\Bad$Extension" -Content "first`nsecond '$script:UserPath'`n"
 
         $findings = @(Test-HardcodedUserPath -Root $root)
 
@@ -126,7 +130,7 @@ Describe 'Test-HardcodedUserPath' {
         $root = New-FixtureRoot
         $forward = 'C:' + '/Users/' + 'bob/.config'
         $lower = 'd:' + '\users\' + 'carol'
-        Write-FixtureText $root 'Bad.ps1' "'$forward'`r`n'$lower'`r`n"
+        Write-FixtureText -Root $root -RelativePath 'Bad.ps1' -Content "'$forward'`r`n'$lower'`r`n"
 
         $findings = @(Test-HardcodedUserPath -Root $root)
 
@@ -137,16 +141,16 @@ Describe 'Test-HardcodedUserPath' {
 Describe 'Test-FileEncoding' {
     It 'passes UTF-8 without a byte order mark, including non-ASCII text' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'README.md' ("Caf" + [char] 0x00E9 + " " + [char] 0x2014 + " notes`n")
-        Write-FixtureText $root 'Good.ps1' "'plain'`r`n"
-        Write-FixtureText $root 'init.lua' "-- lua`n"
+        Write-FixtureText -Root $root -RelativePath 'README.md' -Content ("Caf" + [char] 0x00E9 + " " + [char] 0x2014 + " notes`n")
+        Write-FixtureText -Root $root -RelativePath 'Good.ps1' -Content "'plain'`r`n"
+        Write-FixtureText -Root $root -RelativePath 'init.lua' -Content "-- lua`n"
 
         @(Test-FileEncoding -Root $root).Count | Should -Be 0
     }
 
     It 'passes an empty file' {
         $root = New-FixtureRoot
-        Write-FixtureBytes $root 'Empty.ps1' ([byte[]] @())
+        Write-FixtureBinary -Root $root -RelativePath 'Empty.ps1' -Bytes ([byte[]] @())
 
         @(Test-FileEncoding -Root $root).Count | Should -Be 0
     }
@@ -159,7 +163,7 @@ Describe 'Test-FileEncoding' {
         @{ Extension = '.lua' }
     ) {
         $root = New-FixtureRoot
-        Write-FixtureBytes $root "docs\Bad$Extension" ([byte[]] (0xEF, 0xBB, 0xBF, 0x61, 0x0A))
+        Write-FixtureBinary -Root $root -RelativePath "docs\Bad$Extension" -Bytes ([byte[]] (0xEF, 0xBB, 0xBF, 0x61, 0x0A))
 
         $findings = @(Test-FileEncoding -Root $root)
 
@@ -171,7 +175,7 @@ Describe 'Test-FileEncoding' {
 
     It 'fails on a UTF-16 file' {
         $root = New-FixtureRoot
-        Write-FixtureBytes $root 'Bad.md' ([byte[]] (0xFF, 0xFE, 0x61, 0x00, 0x0A, 0x00))
+        Write-FixtureBinary -Root $root -RelativePath 'Bad.md' -Bytes ([byte[]] (0xFF, 0xFE, 0x61, 0x00, 0x0A, 0x00))
 
         $findings = @(Test-FileEncoding -Root $root)
 
@@ -182,7 +186,7 @@ Describe 'Test-FileEncoding' {
     It 'fails on bytes that are not valid UTF-8 and reports their line' {
         $root = New-FixtureRoot
         # Line 3 contains 0xE9 on its own: an ANSI (Windows-1252) e-acute, invalid as UTF-8.
-        Write-FixtureBytes $root 'Bad.md' ([byte[]] (0x61, 0x0A, 0x62, 0x0A, 0x63, 0xE9, 0x0A))
+        Write-FixtureBinary -Root $root -RelativePath 'Bad.md' -Bytes ([byte[]] (0x61, 0x0A, 0x62, 0x0A, 0x63, 0xE9, 0x0A))
 
         $findings = @(Test-FileEncoding -Root $root)
 
@@ -193,28 +197,92 @@ Describe 'Test-FileEncoding' {
 
     It 'ignores file types it does not cover' {
         $root = New-FixtureRoot
-        Write-FixtureBytes $root 'Bad.txt' ([byte[]] (0xEF, 0xBB, 0xBF, 0x61))
+        Write-FixtureBinary -Root $root -RelativePath 'Bad.txt' -Bytes ([byte[]] (0xEF, 0xBB, 0xBF, 0x61))
 
         @(Test-FileEncoding -Root $root).Count | Should -Be 0
+    }
+}
+
+Describe 'Test-ScriptAnalyzer' {
+    BeforeAll {
+        $script:SettingsSource = Join-Path (Split-Path -Parent $PSScriptRoot) 'PSScriptAnalyzerSettings.psd1'
+    }
+
+    It 'passes code that follows the default rules' {
+        $root = New-FixtureRoot
+        $code = "function Get-Thing {`r`n    [CmdletBinding()]`r`n    [OutputType([string])]`r`n" +
+            "    param([string] `$Name)`r`n    `$Name`r`n}`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Good.psm1' -Content $code
+
+        @(Test-ScriptAnalyzer -Root $root).Count | Should -Be 0
+    }
+
+    It 'fails on a finding with file, line, and rule name' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'scripts\Bad.ps1' -Content "# line 1`r`nInvoke-Expression 'Get-Date'`r`n"
+
+        $findings = @(Test-ScriptAnalyzer -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'scripts\Bad.ps1'
+        $findings[0].Line | Should -Be 2
+        $findings[0].Message | Should -BeLike 'PSAvoidUsingInvokeExpression: *'
+    }
+
+    It 'excludes the Pester variable-scope rule for tests only, as the settings file says' {
+        $root = New-FixtureRoot
+        Copy-Item -LiteralPath $script:SettingsSource -Destination (New-Item -ItemType Directory -Path "$root\tests")
+        $code = "function Get-Thing {`r`n    [CmdletBinding()]`r`n    param()`r`n    `$unused = 1`r`n}`r`n"
+        Write-FixtureText -Root $root -RelativePath 'tests\Unit\Thing.Tests.ps1' -Content $code
+        Write-FixtureText -Root $root -RelativePath 'src\Thing.ps1' -Content $code
+
+        $findings = @(Test-ScriptAnalyzer -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\Thing.ps1'
+        $findings[0].Message | Should -BeLike 'PSUseDeclaredVarsMoreThanAssignments: *'
+    }
+
+    It 'honors a suppression attribute with a justification' {
+        $root = New-FixtureRoot
+        $code = @(
+            'function Get-Thing {'
+            "    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '',"
+            "        Justification = 'Test of suppression.')]"
+            '    [CmdletBinding()]'
+            '    param()'
+            "    Invoke-Expression 'Get-Date'"
+            '}'
+        ) -join "`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Suppressed.ps1' -Content $code
+
+        @(Test-ScriptAnalyzer -Root $root).Count | Should -Be 0
+    }
+
+    It 'stops with the install command when PSScriptAnalyzer 1.25.0 is not installed' {
+        Mock Get-Module { } -ParameterFilter { $ListAvailable }
+
+        { Test-ScriptAnalyzer -Root (New-FixtureRoot) } |
+            Should -Throw -ExpectedMessage '*1.25.0*Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0*'
     }
 }
 
 Describe 'Test-MarkdownLink' {
     It 'passes links to existing files and folders, resolved from the linking file' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'README.md' "See [docs](docs/GUIDE.md), [plans](plans/) and ![logo](img/logo.png).`n"
-        Write-FixtureText $root 'docs\GUIDE.md' "Back to [readme](../README.md) or [roadmap](../plans/ROADMAP.md).`n"
-        Write-FixtureText $root 'plans\ROADMAP.md' "# Roadmap`n"
-        Write-FixtureText $root 'img\logo.png' 'x'
+        Write-FixtureText -Root $root -RelativePath 'README.md' -Content "See [docs](docs/GUIDE.md), [plans](plans/) and ![logo](img/logo.png).`n"
+        Write-FixtureText -Root $root -RelativePath 'docs\GUIDE.md' -Content "Back to [readme](../README.md) or [roadmap](../plans/ROADMAP.md).`n"
+        Write-FixtureText -Root $root -RelativePath 'plans\ROADMAP.md' -Content "# Roadmap`n"
+        Write-FixtureText -Root $root -RelativePath 'img\logo.png' -Content 'x'
 
         @(Test-MarkdownLink -Root $root).Count | Should -Be 0
     }
 
     It 'passes a target with an encoded space and a link title' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'README.md' "[a](my%20notes.md) and [b](GUIDE.md `"The guide`")`n"
-        Write-FixtureText $root 'my notes.md' "a`n"
-        Write-FixtureText $root 'GUIDE.md' "a`n"
+        Write-FixtureText -Root $root -RelativePath 'README.md' -Content "[a](my%20notes.md) and [b](GUIDE.md `"The guide`")`n"
+        Write-FixtureText -Root $root -RelativePath 'my notes.md' -Content "a`n"
+        Write-FixtureText -Root $root -RelativePath 'GUIDE.md' -Content "a`n"
 
         @(Test-MarkdownLink -Root $root).Count | Should -Be 0
     }
@@ -228,14 +296,14 @@ Describe 'Test-MarkdownLink' {
             '```'
             'Write `[like this](missing-in-code.md)` in a link.'
         ) -join "`n"
-        Write-FixtureText $root 'README.md' $content
+        Write-FixtureText -Root $root -RelativePath 'README.md' -Content $content
 
         @(Test-MarkdownLink -Root $root).Count | Should -Be 0
     }
 
     It 'fails on a link to a missing file with file and line' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'docs\GUIDE.md' "# Guide`n`nRead [the plan](../plans/MISSING.md) first.`n"
+        Write-FixtureText -Root $root -RelativePath 'docs\GUIDE.md' -Content "# Guide`n`nRead [the plan](../plans/MISSING.md) first.`n"
 
         $findings = @(Test-MarkdownLink -Root $root)
 
@@ -247,7 +315,7 @@ Describe 'Test-MarkdownLink' {
 
     It 'fails on a reference-style link definition whose target is missing' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'README.md' "See [the guide][guide].`n`n[guide]: docs/MISSING.md`n"
+        Write-FixtureText -Root $root -RelativePath 'README.md' -Content "See [the guide][guide].`n`n[guide]: docs/MISSING.md`n"
 
         $findings = @(Test-MarkdownLink -Root $root)
 
@@ -264,20 +332,20 @@ Describe 'Test-MarkdownLink' {
             '## Notes'
             '## Notes'
         ) -join "`n"
-        Write-FixtureText $root 'docs\DECISIONS.md' $decisions
+        Write-FixtureText -Root $root -RelativePath 'docs\DECISIONS.md' -Content $decisions
         $architecture = "## Step 0 " + [char] 0x2014 + " Preflight`n## Execution flow`n"
-        Write-FixtureText $root 'docs\ARCHITECTURE.md' $architecture
+        Write-FixtureText -Root $root -RelativePath 'docs\ARCHITECTURE.md' -Content $architecture
         $links = '[a](ARCHITECTURE.md#execution-flow) [b](ARCHITECTURE.md#step-0--preflight) ' +
             '[c](DECISIONS.md#notes-1)'
-        Write-FixtureText $root 'docs\ROLLBACK.md' "$links`n"
+        Write-FixtureText -Root $root -RelativePath 'docs\ROLLBACK.md' -Content "$links`n"
 
         @(Test-MarkdownLink -Root $root).Count | Should -Be 0
     }
 
     It 'fails on an anchor that no heading produces' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'docs\ARCHITECTURE.md' "## Execution flow`n"
-        Write-FixtureText $root 'docs\ROLLBACK.md' "line 1`n[a](ARCHITECTURE.md#execution-flows) [b](#missing)`n"
+        Write-FixtureText -Root $root -RelativePath 'docs\ARCHITECTURE.md' -Content "## Execution flow`n"
+        Write-FixtureText -Root $root -RelativePath 'docs\ROLLBACK.md' -Content "line 1`n[a](ARCHITECTURE.md#execution-flows) [b](#missing)`n"
 
         $findings = @(Test-MarkdownLink -Root $root)
 
@@ -289,8 +357,8 @@ Describe 'Test-MarkdownLink' {
 
     It 'ignores anchors on targets that are not Markdown' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'src\Script.ps1' "'a'`n"
-        Write-FixtureText $root 'README.md' "[a](src/Script.ps1#L1)`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Script.ps1' -Content "'a'`n"
+        Write-FixtureText -Root $root -RelativePath 'README.md' -Content "[a](src/Script.ps1#L1)`n"
 
         @(Test-MarkdownLink -Root $root).Count | Should -Be 0
     }
@@ -311,12 +379,12 @@ Describe 'Test-DocumentId' {
             '| FR-01 | Install things. See ADR-001. |'
             "| NFR-02 | Run elevated. A future $script:FutureId is not defined by this mention. |"
         ) -join "`n"
-        Write-FixtureText $root 'docs\REQUIREMENTS.md' $requirements
-        Write-FixtureText $root 'docs\DECISIONS.md' "# Decisions`n`n## ADR-001: First decision`n`nSee NFR-02.`n"
+        Write-FixtureText -Root $root -RelativePath 'docs\REQUIREMENTS.md' -Content $requirements
+        Write-FixtureText -Root $root -RelativePath 'docs\DECISIONS.md' -Content "# Decisions`n`n## ADR-001: First decision`n`nSee NFR-02.`n"
     }
 
     It 'passes references to IDs defined in REQUIREMENTS.md and DECISIONS.md' {
-        Write-FixtureText $root 'plans\ROADMAP.md' "Covers FR-01, NFR-02 (ADR-001).`n"
+        Write-FixtureText -Root $root -RelativePath 'plans\ROADMAP.md' -Content "Covers FR-01, NFR-02 (ADR-001).`n"
 
         $findings = @(Test-DocumentId -Root $root)
 
@@ -329,7 +397,7 @@ Describe 'Test-DocumentId' {
         @{ Id = 'ADR-002' }
         @{ Id = 'FR-' + '1' }
     ) {
-        Write-FixtureText $root 'plans\ROADMAP.md' "# Roadmap`n`nCovers $Id.`n"
+        Write-FixtureText -Root $root -RelativePath 'plans\ROADMAP.md' -Content "# Roadmap`n`nCovers $Id.`n"
 
         $findings = @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'plans\ROADMAP.md' })
 
@@ -349,7 +417,7 @@ Describe 'Test-DocumentId' {
 
     It 'ignores IDs in fenced code blocks in Markdown files' {
         $ids = ('FR-' + '77') + ' and ' + ('ADR-' + '777')
-        Write-FixtureText $root 'README.md' "``````text`n$ids`n```````n"
+        Write-FixtureText -Root $root -RelativePath 'README.md' -Content "``````text`n$ids`n```````n"
 
         @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'README.md' }).Count | Should -Be 0
     }
@@ -361,7 +429,7 @@ Describe 'Test-DocumentId' {
         @{ Extension = '.lua' }
         @{ Extension = '.yml' }
     ) {
-        Write-FixtureText $root "src\Code$Extension" "first line FR-01`nsecond line $script:FutureId`n"
+        Write-FixtureText -Root $root -RelativePath "src\Code$Extension" -Content "first line FR-01`nsecond line $script:FutureId`n"
 
         $findings = @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq "src\Code$Extension" })
 
@@ -371,14 +439,14 @@ Describe 'Test-DocumentId' {
     }
 
     It 'ignores file types it does not cover' {
-        Write-FixtureText $root 'notes.txt' "$script:FutureId`n"
+        Write-FixtureText -Root $root -RelativePath 'notes.txt' -Content "$script:FutureId`n"
 
         @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'notes.txt' }).Count | Should -Be 0
     }
 
     It 'fails on every reference when REQUIREMENTS.md and DECISIONS.md are missing' {
         $bare = New-FixtureRoot
-        Write-FixtureText $bare 'README.md' "FR-01 and ADR-001`n"
+        Write-FixtureText -Root $bare -RelativePath 'README.md' -Content "FR-01 and ADR-001`n"
 
         @(Test-DocumentId -Root $bare).Count | Should -Be 2
     }
@@ -387,10 +455,10 @@ Describe 'Test-DocumentId' {
 Describe 'Get-ValidationFile' {
     It 'skips the .git and TestResults folders' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Keep.md' 'a'
-        Write-FixtureText $root '.git\Skip.md' 'a'
-        Write-FixtureText $root 'TestResults\Skip.md' 'a'
-        Write-FixtureText $root 'docs\Keep.md' 'a'
+        Write-FixtureText -Root $root -RelativePath 'Keep.md' -Content 'a'
+        Write-FixtureText -Root $root -RelativePath '.git\Skip.md' -Content 'a'
+        Write-FixtureText -Root $root -RelativePath 'TestResults\Skip.md' -Content 'a'
+        Write-FixtureText -Root $root -RelativePath 'docs\Keep.md' -Content 'a'
 
         $paths = @(Get-ValidationFile -Root $root -Extension '.md' | ForEach-Object { $_.Path } | Sort-Object)
 
@@ -406,7 +474,7 @@ Describe 'Invoke-Validation' {
 
     It 'returns 0 and reports every check as passed when all checks pass' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Good.ps1' "'plain'`r`n"
+        Write-FixtureText -Root $root -RelativePath 'Good.ps1' -Content "'plain'`r`n"
 
         Invoke-Validation -Root $root | Should -Be 0
 
@@ -419,7 +487,7 @@ Describe 'Invoke-Validation' {
 
     It 'returns 1 and reports file and line when a check fails' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'scripts\Bad.ps1' "`$a = 1`r`n`$b = `$a ?? 1`r`n"
+        Write-FixtureText -Root $root -RelativePath 'scripts\Bad.ps1' -Content "`$a = 1`r`n`$b = `$a ?? 1`r`n"
 
         Invoke-Validation -Root $root | Should -Be 1
 
@@ -429,7 +497,7 @@ Describe 'Invoke-Validation' {
 
     It 'runs every check even when an earlier check fails' {
         $root = New-FixtureRoot
-        Write-FixtureText $root 'Bad.ps1' '$b = $a ?? 1'
+        Write-FixtureText -Root $root -RelativePath 'Bad.ps1' -Content '$b = $a ?? 1'
 
         Invoke-Validation -Root $root | Out-Null
 

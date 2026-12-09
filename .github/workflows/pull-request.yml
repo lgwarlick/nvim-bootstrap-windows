@@ -25,6 +25,9 @@ jobs:
       - name: Install Pester
         run: Install-Module -Name Pester -RequiredVersion 5.9.1 -Repository PSGallery -Scope CurrentUser -SkipPublisherCheck -Force
 
+      - name: Install PSScriptAnalyzer
+        run: Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Repository PSGallery -Scope CurrentUser -Force
+
       - name: Run validation
         run: scripts\Invoke-Validation.ps1
 

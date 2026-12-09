@@ -30,12 +30,13 @@ Describe 'Pull request workflow' {
         $lines -match '\bpwsh\b' | Should -BeNullOrEmpty
     }
 
-    It 'installs exactly Pester 5.9.1 for the current user' {
+    It 'installs exactly Pester 5.9.1 and PSScriptAnalyzer 1.25.0 for the current user (ADR-013, ADR-027)' {
         $install = @($lines -match 'Install-Module')
 
-        $install.Count | Should -Be 1
+        $install.Count | Should -Be 2
         $install[0] | Should -Match '-Name Pester -RequiredVersion 5\.9\.1 '
-        $install[0] | Should -Match '-Scope CurrentUser'
+        $install[1] | Should -Match '-Name PSScriptAnalyzer -RequiredVersion 1\.25\.0 '
+        $install | ForEach-Object { $_ | Should -Match '-Scope CurrentUser' }
     }
 
     It 'runs validation and the Unit and Integration suites' {
