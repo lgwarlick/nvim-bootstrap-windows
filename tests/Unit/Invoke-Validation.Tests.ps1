@@ -296,7 +296,12 @@ Describe 'Test-MarkdownLink' {
     }
 }
 
+# IDs that the repository does not define are built from parts, because this file is itself checked.
 Describe 'Test-DocumentId' {
+    BeforeAll {
+        $script:FutureId = 'FR-' + '99'
+    }
+
     BeforeEach {
         $root = New-FixtureRoot
         $requirements = @(
@@ -304,7 +309,7 @@ Describe 'Test-DocumentId' {
             '| ID | Requirement |'
             '|---|---|'
             '| FR-01 | Install things. See ADR-001. |'
-            '| NFR-02 | Run elevated. A future FR-99 is not defined by this mention. |'
+            "| NFR-02 | Run elevated. A future $script:FutureId is not defined by this mention. |"
         ) -join "`n"
         Write-FixtureText $root 'docs\REQUIREMENTS.md' $requirements
         Write-FixtureText $root 'docs\DECISIONS.md' "# Decisions`n`n## ADR-001: First decision`n`nSee NFR-02.`n"
@@ -322,7 +327,7 @@ Describe 'Test-DocumentId' {
         @{ Id = 'FR-02' }
         @{ Id = 'NFR-01' }
         @{ Id = 'ADR-002' }
-        @{ Id = 'FR-1' }
+        @{ Id = 'FR-' + '1' }
     ) {
         Write-FixtureText $root 'plans\ROADMAP.md' "# Roadmap`n`nCovers $Id.`n"
 
@@ -339,13 +344,36 @@ Describe 'Test-DocumentId' {
         $findings.Count | Should -Be 1
         $findings[0].Path | Should -Be 'docs\REQUIREMENTS.md'
         $findings[0].Line | Should -Be 5
-        $findings[0].Message | Should -BeLike '*FR-99*'
+        $findings[0].Message | Should -BeLike "*$script:FutureId*"
     }
 
-    It 'ignores IDs in fenced code blocks' {
-        Write-FixtureText $root 'README.md' "``````text`nFR-77 and ADR-777`n```````n"
+    It 'ignores IDs in fenced code blocks in Markdown files' {
+        $ids = ('FR-' + '77') + ' and ' + ('ADR-' + '777')
+        Write-FixtureText $root 'README.md' "``````text`n$ids`n```````n"
 
         @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'README.md' }).Count | Should -Be 0
+    }
+
+    It 'fails on an undefined ID in a <Extension> file with file and line' -ForEach @(
+        @{ Extension = '.ps1' }
+        @{ Extension = '.psm1' }
+        @{ Extension = '.psd1' }
+        @{ Extension = '.lua' }
+        @{ Extension = '.yml' }
+    ) {
+        Write-FixtureText $root "src\Code$Extension" "first line FR-01`nsecond line $script:FutureId`n"
+
+        $findings = @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq "src\Code$Extension" })
+
+        $findings.Count | Should -Be 1
+        $findings[0].Line | Should -Be 2
+        $findings[0].Message | Should -BeLike "*$script:FutureId*"
+    }
+
+    It 'ignores file types it does not cover' {
+        Write-FixtureText $root 'notes.txt' "$script:FutureId`n"
+
+        @(Test-DocumentId -Root $root | Where-Object { $_.Path -eq 'notes.txt' }).Count | Should -Be 0
     }
 
     It 'fails on every reference when REQUIREMENTS.md and DECISIONS.md are missing' {

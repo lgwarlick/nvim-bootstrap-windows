@@ -15,8 +15,8 @@
       UTF-8 without BOM        Markdown, PowerShell, and Lua files are valid UTF-8 without a byte order mark.
       Markdown links           Relative links in Markdown files point to files or folders that exist, and anchors
                                on Markdown targets match a heading there.
-      Requirement and          Every FR-, NFR-, and ADR- ID mentioned in a Markdown file is defined in
-      decision IDs             docs/REQUIREMENTS.md (table rows) or docs/DECISIONS.md (headings).
+      Requirement and          Every FR-, NFR-, and ADR- ID mentioned in a Markdown, PowerShell, Lua, or YAML file
+      decision IDs             is defined in docs/REQUIREMENTS.md (table rows) or docs/DECISIONS.md (headings).
 
     The folders .git and TestResults are skipped.
 
@@ -414,9 +414,10 @@ function Test-MarkdownLink {
 function Test-DocumentId {
     <#
     .SYNOPSIS
-        Returns a finding for every FR-, NFR-, or ADR- reference in the Markdown files under Root that names an ID
-        no document defines. FR- and NFR- IDs are defined by the first cell of a table row in docs/REQUIREMENTS.md;
-        ADR- IDs by a heading in docs/DECISIONS.md. References in fenced code blocks are skipped.
+        Returns a finding for every FR-, NFR-, or ADR- reference in the Markdown, PowerShell, Lua, and YAML files
+        under Root that names an ID no document defines. FR- and NFR- IDs are defined by the first cell of a table
+        row in docs/REQUIREMENTS.md; ADR- IDs by a heading in docs/DECISIONS.md. References in fenced code blocks
+        in Markdown files are skipped.
     #>
     [CmdletBinding()]
     param(
@@ -445,8 +446,20 @@ function Test-DocumentId {
         }
     }
 
-    foreach ($file in Get-ValidationFile -Root $Root -Extension '.md') {
-        foreach ($line in Get-MarkdownLine -Path $file.FullName) {
+    $extensions = @('.md') + $script:PowerShellExtensions + @('.lua', '.yml')
+    foreach ($file in Get-ValidationFile -Root $Root -Extension $extensions) {
+        if ($file.Path.EndsWith('.md')) {
+            $lines = Get-MarkdownLine -Path $file.FullName
+        }
+        else {
+            $number = 0
+            $lines = foreach ($text in [System.IO.File]::ReadAllLines($file.FullName)) {
+                $number++
+                [pscustomobject] @{ Number = $number; Text = $text }
+            }
+        }
+
+        foreach ($line in $lines) {
             foreach ($reference in [regex]::Matches($line.Text, '\b(?:N?FR|ADR)-\d+\b')) {
                 if ($defined.Contains($reference.Value)) {
                     continue
