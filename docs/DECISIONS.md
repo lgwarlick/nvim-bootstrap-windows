@@ -394,6 +394,10 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
     only `PSUseDeclaredVarsMoreThanAssignments`: Pester shares `BeforeAll`/`BeforeEach` variables with `It` blocks,
     which the analyzer cannot see. Each exclusion there, and each per-function suppression elsewhere, states its
     reason.
+  - In GitHub Actions, validation also writes each failure, from every check, as an error annotation on the file
+    and line of the pull request (2026-12-08, #38). This replaces the SARIF upload to code scanning decided in #17:
+    findings cannot reach `main`, so a code scanning alert list would stay nearly empty, and SARIF needed a
+    converter, `security-events: write`, and a trigger on `main`.
 - **Consequences:** A finding fails validation and therefore the required pull request check. Moving to a newer
-  version is a decision of its own, because new rules can fail existing code. Uploading results to GitHub code
-  scanning as SARIF is tracked separately (#38). Rejected: relying on the parser check and code review alone.
+  version is a decision of its own, because new rules can fail existing code. Rejected: relying on the parser check
+  and code review alone; SARIF upload to code scanning (#38).
