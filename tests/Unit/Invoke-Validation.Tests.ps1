@@ -490,6 +490,159 @@ Describe 'Test-DocumentId' {
     }
 }
 
+Describe 'Test-ReleaseManifest' {
+    BeforeAll {
+        # Line numbers in this document are asserted below.
+        $script:CompatibilityLines = @(
+            '# Compatibility'                                                                    # 1
+            ''                                                                                   # 2
+            '**Release:** 1.0.0 (unreleased) - **Versions selected:** 2026-11-25'                # 3
+            ''                                                                                   # 4
+            '## Tier A - release-owned, exact versions'                                          # 5
+            ''                                                                                   # 6
+            '| Component | WinGet ID | Version | Notes |'                                         # 7
+            '|---|---|---|---|'                                                                  # 8
+            '| Neovim | `Neovim.Neovim` | **0.12.6** | Machine-scope MSI. |'                      # 9
+            '| tree-sitter-cli | `tree-sitter.tree-sitter-cli` | **0.27.2** | From WinGet. |'     # 10
+            '| Mason registry and tools | - (installed by Mason) | See PLUGINS.md | Pinned. |'    # 11
+            ''                                                                                   # 12
+            '## Tier B - shared, tested minimum'                                                 # 13
+            ''                                                                                   # 14
+            '| Component | WinGet ID | Minimum | Tested | Minimum comes from |'                   # 15
+            '|---|---|---|---|---|'                                                              # 16
+            '| Git | `Git.Git` | 2.19.0 | 2.56.1 | lazy.nvim |'                                   # 17
+            '| 7-Zip | `7zip.7zip` | None (any version) | 26.06 | mason.nvim |'                  # 18
+            ''                                                                                   # 19
+            '## Built into Windows 11'                                                           # 20
+            ''                                                                                   # 21
+            '| Component | Used by | Notes |'                                                    # 22
+            '|---|---|---|'                                                                      # 23
+            '| `curl.exe` | nvim-treesitter | Not installed. |'                                  # 24
+        )
+
+        $script:ManifestLines = @(
+            '@{'                                                                                                   # 1
+            "    ReleaseVersion = '1.0.0'"                                                                         # 2
+            "    Neovim         = @{ WinGetId = 'Neovim.Neovim'; Version = '0.12.6' }"                             # 3
+            "    TreeSitterCli  = @{ WinGetId = 'tree-sitter.tree-sitter-cli'; Version = '0.27.2' }"               # 4
+            '    Dependencies   = @('                                                                              # 5
+            "        @{ Name = 'Git'; WinGetId = 'Git.Git'; Command = 'git'; MinimumVersion = '2.19.0'; TestedVersion = '2.56.1' }"  # 6
+            "        @{ Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = `$null; TestedVersion = '26.06' }"  # 7
+            '    )'                                                                                                # 8
+            '}'                                                                                                    # 9
+        )
+
+        function Write-ReleaseFixture {
+            param([string] $Root, [string[]] $Compatibility, [string[]] $Manifest)
+
+            if ($Compatibility) {
+                Write-FixtureText -Root $Root -RelativePath 'docs\COMPATIBILITY.md' -Content (($Compatibility -join "`n") + "`n")
+            }
+            if ($Manifest) {
+                Write-FixtureText -Root $Root -RelativePath 'src\ReleaseManifest.psd1' -Content (($Manifest -join "`r`n") + "`r`n")
+            }
+        }
+    }
+
+    BeforeEach {
+        $root = New-FixtureRoot
+    }
+
+    It 'passes when the manifest matches COMPATIBILITY.md' {
+        Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines -Manifest $script:ManifestLines
+
+        @(Test-ReleaseManifest -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes when neither file exists' {
+        @(Test-ReleaseManifest -Root $root).Count | Should -Be 0
+    }
+
+    It 'fails on a different <Field> with the COMPATIBILITY.md line' -ForEach @(
+        @{ Field = 'release version'; Line = 3; Find = "ReleaseVersion = '1.0.0'"; Replace = "ReleaseVersion = '1.0.1'" }
+        @{ Field = 'Neovim version'; Line = 9; Find = "Version = '0.12.6'"; Replace = "Version = '0.12.5'" }
+        @{ Field = 'Git minimum'; Line = 17; Find = "MinimumVersion = '2.19.0'"; Replace = "MinimumVersion = '2.20.0'" }
+        @{ Field = 'Git tested version'; Line = 17; Find = "TestedVersion = '2.56.1'"; Replace = "TestedVersion = '2.56.0'" }
+        @{ Field = '7-Zip minimum'; Line = 18; Find = 'MinimumVersion = $null'; Replace = "MinimumVersion = '1.0'" }
+    ) {
+        $manifest = $script:ManifestLines | ForEach-Object { $_.Replace($Find, $Replace) }
+        Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines -Manifest $manifest
+
+        $findings = @(Test-ReleaseManifest -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\COMPATIBILITY.md'
+        $findings[0].Line | Should -Be $Line
+    }
+
+    It 'fails when COMPATIBILITY.md lists a package the manifest lacks' {
+        $manifest = $script:ManifestLines | Where-Object { $_ -notlike "*'Git.Git'*" }
+        Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines -Manifest $manifest
+
+        $findings = @(Test-ReleaseManifest -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\COMPATIBILITY.md'
+        $findings[0].Line | Should -Be 17
+        $findings[0].Message | Should -BeLike '*Git.Git*'
+    }
+
+    It 'fails when the manifest has a package COMPATIBILITY.md lacks' {
+        $compatibility = $script:CompatibilityLines | Where-Object { $_ -notmatch '7zip.7zip' }
+        Write-ReleaseFixture -Root $root -Compatibility $compatibility -Manifest $script:ManifestLines
+
+        $findings = @(Test-ReleaseManifest -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\ReleaseManifest.psd1'
+        $findings[0].Line | Should -Be 7
+        $findings[0].Message | Should -BeLike '*7zip.7zip*'
+    }
+
+    It 'fails when a package is in a different tier' {
+        $manifest = $script:ManifestLines | ForEach-Object { $_.Replace('Neovim.Neovim', 'Git.Git') }
+        Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines -Manifest $manifest
+
+        $findings = @(Test-ReleaseManifest -Root $root)
+
+        @($findings | Where-Object { $_.Line -eq 9 -and $_.Message -like '*Neovim.Neovim*' }).Count | Should -Be 1
+    }
+
+    It 'compares WinGet IDs exactly, including case' {
+        $manifest = $script:ManifestLines | ForEach-Object { $_.Replace("'Git.Git'", "'git.git'") }
+        Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines -Manifest $manifest
+
+        @(Test-ReleaseManifest -Root $root).Count | Should -Be 2
+    }
+
+    It 'fails when only <Present> exists' -ForEach @(
+        @{ Present = 'COMPATIBILITY.md'; Missing = 'src\ReleaseManifest.psd1' }
+        @{ Present = 'the manifest'; Missing = 'docs\COMPATIBILITY.md' }
+    ) {
+        if ($Present -eq 'COMPATIBILITY.md') {
+            Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines
+        }
+        else {
+            Write-ReleaseFixture -Root $root -Manifest $script:ManifestLines
+        }
+
+        $findings = @(Test-ReleaseManifest -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Message | Should -BeLike "*$($Missing.Replace('\', '/'))*not found*"
+    }
+
+    It 'fails when the manifest cannot be read' {
+        Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines -Manifest @('@{ ReleaseVersion = Get-Date }')
+
+        $findings = @(Test-ReleaseManifest -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\ReleaseManifest.psd1'
+        $findings[0].Message | Should -BeLike '*could not be read*'
+    }
+}
+
 Describe 'Test-GitHubActionsRun' {
     BeforeEach {
         $script:savedGitHubActions = $env:GITHUB_ACTIONS

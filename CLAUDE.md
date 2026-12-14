@@ -10,7 +10,7 @@ AGENTS.md is the authoritative rule set: document hierarchy, phase workflow (tes
 
 ## Project state
 
-Phase 01 (foundation) is complete and produced all governing documents. Phase 02 is in progress: the runners in `scripts/` work, and `src/NeovimBootstrap.psm1` holds only wrapper stubs that throw "not implemented". `src/bootstrap.ps1` and the files under `src/config/` are still empty placeholders. Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
+Phase 01 (foundation) is complete and produced all governing documents. Phase 02 (test framework) is complete. Phase 03 is in progress: `src/ReleaseManifest.psd1` and `Get-ReleaseManifest` exist; the wrappers in `src/NeovimBootstrap.psm1` are still stubs that throw "not implemented". `src/bootstrap.ps1` and the files under `src/config/` are still empty placeholders. Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
 
 Concepts that shape almost every change:
 
@@ -78,7 +78,8 @@ Checks: PowerShell 5.1 syntax (parsed with the 5.1 parser), PSScriptAnalyzer 1.2
 files under `tests/` use `tests/PSScriptAnalyzerSettings.psd1`; suppress anything else per function with a
 `Justification`), no hardcoded user-profile paths in PowerShell, Lua, and JSON files, UTF-8 without BOM for Markdown, PowerShell, and Lua files, relative Markdown links (and anchors) that
 resolve, and FR-, NFR-, and ADR- references (in Markdown, PowerShell, Lua, and YAML files) that name an ID defined in
-REQUIREMENTS.md or DECISIONS.md; build a deliberately undefined ID from parts in tests. It exits 0 (all passed), 1
+REQUIREMENTS.md or DECISIONS.md (build a deliberately undefined ID from parts in tests), and that
+`src/ReleaseManifest.psd1` matches the release version and Tier A and Tier B tables in COMPATIBILITY.md. It exits 0 (all passed), 1
 (a check failed), or 2 (not running in Windows PowerShell 5.1, or the root folder is missing). New checks are added
 to `Get-ValidationCheck` in the script.
 
