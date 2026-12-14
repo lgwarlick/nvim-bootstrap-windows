@@ -19,6 +19,8 @@
                                on Markdown targets match a heading there.
       Requirement and          Every FR-, NFR-, and ADR- ID mentioned in a Markdown, PowerShell, Lua, or YAML file
       decision IDs             is defined in docs/REQUIREMENTS.md (table rows) or docs/DECISIONS.md (headings).
+      Release manifest         src/ReleaseManifest.psd1 has the release version and the Tier A and Tier B WinGet IDs
+                               and versions in docs/COMPATIBILITY.md, and nothing else (ADR-018).
 
     The folders .git and TestResults are skipped.
 
@@ -535,6 +537,172 @@ function Test-DocumentId {
     }
 }
 
+function Get-CompatibilityTableRow {
+    <#
+    .SYNOPSIS
+        Returns the rows of the first table under the level-2 heading that starts with Heading in a Markdown file.
+        Each result has Line and Cells (a hashtable keyed by column header, values with backticks and ** removed).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $Heading
+    )
+
+    $inSection = $false
+    $headers = $null
+    foreach ($line in Get-MarkdownLine -Path $Path) {
+        if ($line.Text -match '^ {0,3}##[ \t]') {
+            if ($inSection) {
+                break
+            }
+            $inSection = $line.Text -match ('^ {0,3}##[ \t]+' + [regex]::Escape($Heading))
+            continue
+        }
+        if (-not $inSection) {
+            continue
+        }
+        if ($line.Text -notmatch '^\s*\|') {
+            if ($null -ne $headers) {
+                break
+            }
+            continue
+        }
+
+        $cells = @($line.Text.Trim().Trim('|').Split('|') | ForEach-Object { $_.Trim().Replace('**', '') })
+        if ($null -eq $headers) {
+            $headers = $cells
+            continue
+        }
+        if ($line.Text -match '^\s*\|[\s:|-]+\|\s*$') {
+            continue
+        }
+        $row = @{}
+        for ($i = 0; $i -lt [Math]::Min($headers.Count, $cells.Count); $i++) {
+            $row[$headers[$i]] = $cells[$i]
+        }
+        [pscustomobject] @{ Line = $line.Number; Cells = $row }
+    }
+}
+
+function Test-ReleaseManifest {
+    <#
+    .SYNOPSIS
+        Returns a finding for every difference between src/ReleaseManifest.psd1 and the release version, Tier A table,
+        and Tier B table in docs/COMPATIBILITY.md (ADR-018). Packages are matched by WinGet ID, exactly. Rows without
+        a WinGet ID in backticks (such as Mason) are not in the manifest. Passes when neither file exists.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $documentPath = 'docs\COMPATIBILITY.md'
+    $manifestPath = 'src\ReleaseManifest.psd1'
+    $documentFile = Join-Path $Root $documentPath
+    $manifestFile = Join-Path $Root $manifestPath
+    $hasDocument = Test-Path -LiteralPath $documentFile -PathType Leaf
+    $hasManifest = Test-Path -LiteralPath $manifestFile -PathType Leaf
+
+    if (-not $hasDocument -and -not $hasManifest) {
+        return
+    }
+    if (-not $hasManifest) {
+        New-ValidationFinding -Path $documentPath -Line 1 -Message 'src/ReleaseManifest.psd1 not found; it mirrors this document.'
+        return
+    }
+    if (-not $hasDocument) {
+        New-ValidationFinding -Path $manifestPath -Line 1 -Message 'docs/COMPATIBILITY.md not found; this manifest mirrors it.'
+        return
+    }
+
+    try {
+        $manifest = Import-PowerShellDataFile -LiteralPath $manifestFile
+    }
+    catch {
+        New-ValidationFinding -Path $manifestPath -Line 1 -Message "The manifest could not be read: $($_.Exception.Message)"
+        return
+    }
+    $manifestText = [System.IO.File]::ReadAllLines($manifestFile)
+    $findManifestLine = {
+        param([string] $WinGetId)
+        for ($i = 0; $i -lt $manifestText.Count; $i++) {
+            if ($manifestText[$i].Contains("'$WinGetId'")) {
+                return $i + 1
+            }
+        }
+        return 1
+    }
+    $describe = { param($Value) if ($null -eq $Value -or [string] $Value -eq '') { 'none' } else { "'$Value'" } }
+
+    # Release version.
+    $releaseLine = Get-MarkdownLine -Path $documentFile | Where-Object { $_.Text -match '\*\*Release:\*\*' } |
+        Select-Object -First 1
+    if ($null -ne $releaseLine) {
+        $documentRelease = ([regex]::Match($releaseLine.Text, '\*\*Release:\*\*\s*([^\s]+)')).Groups[1].Value
+        if ([string] $manifest['ReleaseVersion'] -cne $documentRelease) {
+            New-ValidationFinding -Path $documentPath -Line $releaseLine.Number -Message (("Release version: " +
+                "COMPATIBILITY.md has '{0}', src/ReleaseManifest.psd1 has {1}.") -f $documentRelease,
+                (& $describe $manifest['ReleaseVersion']))
+        }
+    }
+
+    # Each tier: the document's column for each manifest field.
+    $tiers = @(
+        @{
+            Heading = 'Tier A'
+            Entries = @(@($manifest['Neovim'], $manifest['TreeSitterCli']) | Where-Object { $_ -is [hashtable] })
+            Fields  = [ordered] @{ Version = 'Version' }
+        }
+        @{
+            Heading = 'Tier B'
+            Entries = @(@($manifest['Dependencies']) | Where-Object { $_ -is [hashtable] })
+            Fields  = [ordered] @{ Minimum = 'MinimumVersion'; Tested = 'TestedVersion' }
+        }
+    )
+
+    foreach ($tier in $tiers) {
+        $matched = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($row in Get-CompatibilityTableRow -Path $documentFile -Heading $tier.Heading) {
+            $idMatch = [regex]::Match([string] $row.Cells['WinGet ID'], '`([^`]+)`')
+            if (-not $idMatch.Success) {
+                continue
+            }
+            $winGetId = $idMatch.Groups[1].Value
+            $entry = @($tier.Entries | Where-Object { [string] $_['WinGetId'] -ceq $winGetId }) | Select-Object -First 1
+            if ($null -eq $entry) {
+                New-ValidationFinding -Path $documentPath -Line $row.Line -Message (("{0} is in the {1} table but " +
+                    "not in the {1} part of src/ReleaseManifest.psd1.") -f $winGetId, $tier.Heading)
+                continue
+            }
+            $matched.Add($winGetId) | Out-Null
+
+            foreach ($column in $tier.Fields.Keys) {
+                $field = $tier.Fields[$column]
+                $documentValue = ([string] $row.Cells[$column]).Trim()
+                if ($documentValue -like 'None*') {
+                    $documentValue = ''
+                }
+                $manifestValue = [string] $entry[$field]
+                if ($manifestValue -cne $documentValue) {
+                    New-ValidationFinding -Path $documentPath -Line $row.Line -Message (("{0} {1}: COMPATIBILITY.md " +
+                        "has {2}, src/ReleaseManifest.psd1 has {3}.") -f $winGetId, $column.ToLowerInvariant(),
+                        (& $describe $documentValue), (& $describe $manifestValue))
+                }
+            }
+        }
+
+        foreach ($entry in $tier.Entries) {
+            $winGetId = [string] $entry['WinGetId']
+            if (-not $matched.Contains($winGetId)) {
+                New-ValidationFinding -Path $manifestPath -Line (& $findManifestLine $winGetId) -Message (("{0} is " +
+                    "in the {1} part of the manifest but not in the {1} table of docs/COMPATIBILITY.md.") -f $winGetId,
+                    $tier.Heading)
+            }
+        }
+    }
+}
+
 function Get-ValidationCheck {
     <#
     .SYNOPSIS
@@ -550,6 +718,7 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'UTF-8 without BOM'; Command = 'Test-FileEncoding' }
     [pscustomobject] @{ Name = 'Markdown links'; Command = 'Test-MarkdownLink' }
     [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
+    [pscustomobject] @{ Name = 'Release manifest'; Command = 'Test-ReleaseManifest' }
 }
 
 function Test-GitHubActionsRun {
