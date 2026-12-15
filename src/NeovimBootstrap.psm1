@@ -225,6 +225,67 @@ function Invoke-NeovimHeadless {
 # --- Preflight ------------------------------------------------------------------------------------------------------
 # Checks that change nothing (ARCHITECTURE.md, Execution flow, step 0).
 
+function Test-IsElevated {
+    <#
+    .SYNOPSIS
+        Returns $true when this session runs elevated, as an administrator (NFR-02).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = New-Object Security.Principal.WindowsPrincipal $identity
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    finally {
+        $identity.Dispose()
+    }
+}
+
+function Test-SupportedArchitecture {
+    <#
+    .SYNOPSIS
+        Returns $true when the machine is x64 (NFR-08).
+
+    .DESCRIPTION
+        Reads the machine's architecture from the environment Windows sets for each process. In a 32-bit process,
+        PROCESSOR_ARCHITECTURE is x86 and the machine's architecture is in PROCESSOR_ARCHITEW6432.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    $architecture = $env:PROCESSOR_ARCHITEW6432
+    if (-not $architecture) {
+        $architecture = $env:PROCESSOR_ARCHITECTURE
+    }
+    return ($architecture -eq 'AMD64')
+}
+
+function Test-WinGetAvailable {
+    <#
+    .SYNOPSIS
+        Returns $true when winget.exe is on PATH.
+
+    .DESCRIPTION
+        WinGet is normally an App Execution Alias in %LOCALAPPDATA%\Microsoft\WindowsApps, which counts. Nothing is
+        run; whether WinGet works shows in the first Invoke-WinGet call.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    foreach ($folder in ([string] $env:PATH).Split(';')) {
+        $folder = $folder.Trim().Trim('"')
+        if ($folder -and (Test-Path -LiteralPath (Join-Path $folder 'winget.exe') -PathType Leaf)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Get-ReleaseManifest {
     <#
     .SYNOPSIS
