@@ -4,28 +4,146 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # --- Wrappers -------------------------------------------------------------------------------------------------------
-# The only functions that call external programs (ARCHITECTURE.md, design principle 4).
+# Invoke-WinGet and Invoke-NeovimHeadless are the only callers of winget.exe and nvim.exe (ARCHITECTURE.md, design
+# principle 4). Both start the program through Invoke-ExternalProgram.
+
+# WinGet exit codes that are a normal answer for a command, not a failure (ARCHITECTURE.md, Error handling). Values are
+# the signed 32-bit exit codes Windows reports.
+$script:WinGetBenignExitCode = @{
+    list    = @{
+        -1978335212 = 'No installed package found (0x8A150014)'
+    }
+    show    = @{
+        -1978335212 = 'No package found (0x8A150014)'
+        -1978335209 = 'Version not offered (0x8A150017)'
+    }
+    install = @{
+        -1978335135 = 'Package already installed (0x8A150061)'
+    }
+}
+
+function ConvertTo-CommandLineArgument {
+    <#
+    .SYNOPSIS
+        Quotes one argument for a Windows command line so the program receives it unchanged.
+
+    .DESCRIPTION
+        Follows the rules the Microsoft C runtime uses to split a command line: an argument with a space, tab, or
+        double quote, or an empty argument, is enclosed in double quotes; embedded double quotes are escaped with a
+        backslash; backslashes are doubled only where they precede a double quote.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Value
+    )
+
+    if ($Value -ne '' -and $Value -notmatch '[\s"]') {
+        return $Value
+    }
+    $escaped = [regex]::Replace($Value, '(\\*)"', { param($m) $m.Groups[1].Value * 2 + '\"' })
+    $escaped = [regex]::Replace($escaped, '(\\+)$', { param($m) $m.Groups[1].Value * 2 })
+    return '"' + $escaped + '"'
+}
+
+function Invoke-ExternalProgram {
+    <#
+    .SYNOPSIS
+        Starts a program, waits for it, and returns its output lines, error output lines, and exit code.
+
+    .DESCRIPTION
+        Output is read as UTF-8. Called only by the wrappers. A program that cannot be started, or that runs longer
+        than TimeoutSeconds, is a terminating error; a program that runs too long is stopped first.
+
+    .PARAMETER FilePath
+        The program: a full path, or a name found on PATH.
+
+    .PARAMETER ArgumentList
+        The arguments, each passed to the program unchanged.
+
+    .PARAMETER TimeoutSeconds
+        How long the program may run. 0 (the default) waits without a limit.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $FilePath,
+        [AllowEmptyCollection()] [AllowEmptyString()] [string[]] $ArgumentList = @(),
+        [ValidateRange(0, [int]::MaxValue)] [int] $TimeoutSeconds = 0
+    )
+
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FilePath
+    $startInfo.Arguments = (@($ArgumentList | ForEach-Object { ConvertTo-CommandLineArgument -Value $_ }) -join ' ')
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardInput = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = $utf8
+    $startInfo.StandardErrorEncoding = $utf8
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+        try {
+            $process.Start() | Out-Null
+        }
+        catch {
+            throw "$FilePath could not be started: $($_.Exception.InnerException.Message)"
+        }
+        $process.StandardInput.Close()
+        # Both streams are read at the same time, so a full buffer on one cannot block the program.
+        $outputTask = $process.StandardOutput.ReadToEndAsync()
+        $errorTask = $process.StandardError.ReadToEndAsync()
+
+        $timeoutMilliseconds = if ($TimeoutSeconds -gt 0) { $TimeoutSeconds * 1000 } else { -1 }
+        if (-not $process.WaitForExit($timeoutMilliseconds)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw "$FilePath did not finish within $TimeoutSeconds seconds and was stopped."
+        }
+        $process.WaitForExit()
+
+        $split = {
+            param([string] $Text)
+            if ($Text -eq '') { return , [string[]] @() }
+            return , [string[]] ($Text.TrimEnd("`r", "`n") -split '\r?\n')
+        }
+        [pscustomobject] @{
+            Output      = & $split $outputTask.Result
+            ErrorOutput = & $split $errorTask.Result
+            ExitCode    = $process.ExitCode
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
 
 function Invoke-WinGet {
     <#
     .SYNOPSIS
-        Runs winget.exe for one package. Not implemented yet (Phase 03).
+        Runs winget.exe for one package and returns its Output lines and ExitCode.
+
+    .DESCRIPTION
+        Always passes --exact, --disable-interactivity, and --accept-source-agreements; install also passes
+        --accept-package-agreements and --silent. An exit code other than 0 is a terminating error unless it is a
+        benign code for that command (such as "already installed"); a benign code is returned for the caller to act
+        on. Only install changes the system, so only install is skipped by -WhatIf.
 
     .PARAMETER Command
-        The WinGet command: list, show, or install. Only install changes the system.
+        The WinGet command: list, show, or install.
 
     .PARAMETER Id
         The exact WinGet package ID.
 
     .PARAMETER Version
-        The exact package version, for show and install.
+        The exact package version. Required for show and install.
     #>
-    # Stub (Phase 03 implements it and removes these suppressions).
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
-        Justification = 'Stub: the parameters define the interface that tests mock.')]
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '',
-        Justification = 'Stub: Phase 03 decides how -WhatIf reaches this wrapper.')]
-    [CmdletBinding(SupportsShouldProcess)]
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]
         [ValidateSet('list', 'show', 'install')]
@@ -37,24 +155,50 @@ function Invoke-WinGet {
         [string] $Version
     )
 
-    throw 'Invoke-WinGet is not implemented.'
+    $arguments = @($Command, '--id', $Id, '--exact')
+    if ($Command -ne 'list') {
+        if (-not $Version) {
+            throw "Invoke-WinGet $Command needs a Version for $Id."
+        }
+        $arguments += @('--version', $Version)
+    }
+    $arguments += @('--disable-interactivity', '--accept-source-agreements')
+    if ($Command -eq 'install') {
+        $arguments += @('--accept-package-agreements', '--silent')
+        if (-not $PSCmdlet.ShouldProcess("$Id $Version", 'Install with WinGet')) {
+            return
+        }
+    }
+
+    $result = Invoke-ExternalProgram -FilePath 'winget.exe' -ArgumentList $arguments
+    if ($result.ExitCode -ne 0 -and -not $script:WinGetBenignExitCode[$Command].ContainsKey($result.ExitCode)) {
+        $lastLines = @($result.Output | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' / '
+        throw ("winget {0} {1} failed with exit code 0x{2:X8}. {3}" -f $Command, $Id, $result.ExitCode, $lastLines).Trim()
+    }
+
+    [pscustomobject] @{
+        Output   = $result.Output
+        ExitCode = $result.ExitCode
+    }
 }
 
 function Invoke-NeovimHeadless {
     <#
     .SYNOPSIS
-        Runs nvim.exe without a user interface. Not implemented yet (Phase 03).
+        Runs nvim.exe with --headless and the given arguments, and returns its Output lines and ExitCode.
+
+    .DESCRIPTION
+        A non-zero exit code is a terminating error that includes Neovim's error output. Neovim running longer than
+        TimeoutSeconds is stopped and the call fails.
 
     .PARAMETER ArgumentList
-        The arguments passed to nvim.exe.
+        The arguments passed to nvim.exe after --headless.
 
     .PARAMETER TimeoutSeconds
         How long Neovim may run before the call fails. Every caller chooses its own limit.
     #>
-    # Stub (Phase 03 implements it and removes this suppression).
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
-        Justification = 'Stub: the parameters define the interface that tests mock.')]
     [CmdletBinding()]
+    [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]
         [string[]] $ArgumentList,
@@ -64,7 +208,18 @@ function Invoke-NeovimHeadless {
         [int] $TimeoutSeconds
     )
 
-    throw 'Invoke-NeovimHeadless is not implemented.'
+    $result = Invoke-ExternalProgram -FilePath 'nvim.exe' -ArgumentList (@('--headless') + $ArgumentList) `
+        -TimeoutSeconds $TimeoutSeconds
+    if ($result.ExitCode -ne 0) {
+        throw ("nvim {0} failed with exit code {1}. {2}" -f ($ArgumentList -join ' '), $result.ExitCode,
+            (@($result.ErrorOutput) -join ' / ')).Trim()
+    }
+
+    [pscustomobject] @{
+        Output      = $result.Output
+        ErrorOutput = $result.ErrorOutput
+        ExitCode    = $result.ExitCode
+    }
 }
 
 # --- Preflight ------------------------------------------------------------------------------------------------------

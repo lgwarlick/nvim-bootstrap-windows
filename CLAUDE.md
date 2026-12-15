@@ -10,7 +10,7 @@ AGENTS.md is the authoritative rule set: document hierarchy, phase workflow (tes
 
 ## Project state
 
-Phase 01 (foundation) is complete and produced all governing documents. Phase 02 (test framework) is complete. Phase 03 is in progress: `src/ReleaseManifest.psd1` and `Get-ReleaseManifest` exist; the wrappers in `src/NeovimBootstrap.psm1` are still stubs that throw "not implemented". `src/bootstrap.ps1` and the files under `src/config/` are still empty placeholders. Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
+Phase 01 (foundation) is complete and produced all governing documents. Phase 02 (test framework) is complete. Phase 03 is in progress: `src/ReleaseManifest.psd1`, `Get-ReleaseManifest`, and the wrappers `Invoke-WinGet` and `Invoke-NeovimHeadless` (both start programs through `Invoke-ExternalProgram`) exist; detection, installation, and orchestration do not yet. `src/bootstrap.ps1` and the files under `src/config/` are still empty placeholders. Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
 
 Concepts that shape almost every change:
 
