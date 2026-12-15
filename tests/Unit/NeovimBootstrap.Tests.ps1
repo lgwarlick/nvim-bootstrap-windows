@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Unit tests for the module skeleton: manifest, module settings, and the wrapper stubs.
+# Unit tests for the module skeleton: manifest, module settings, and the wrapper interfaces.
 
 BeforeAll {
     $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -57,7 +57,7 @@ Describe 'NeovimBootstrap module settings' {
     }
 }
 
-Describe 'Wrapper stubs' {
+Describe 'Wrapper interfaces' {
     It 'Invoke-WinGet takes a command, package ID, and version, and supports -WhatIf' {
         $parameters = InModuleScope NeovimBootstrap { (Get-Command Invoke-WinGet).Parameters }
 
@@ -66,22 +66,12 @@ Describe 'Wrapper stubs' {
         }
     }
 
-    It 'Invoke-WinGet throws "not implemented"' {
-        { InModuleScope NeovimBootstrap { Invoke-WinGet -Command list -Id 'Neovim.Neovim' } } |
-            Should -Throw '*not implemented*'
-    }
-
     It 'Invoke-NeovimHeadless takes arguments and a timeout' {
         $parameters = InModuleScope NeovimBootstrap { (Get-Command Invoke-NeovimHeadless).Parameters }
 
         foreach ($name in 'ArgumentList', 'TimeoutSeconds') {
             $parameters.Keys | Should -Contain $name
         }
-    }
-
-    It 'Invoke-NeovimHeadless throws "not implemented"' {
-        { InModuleScope NeovimBootstrap { Invoke-NeovimHeadless -ArgumentList '--version' -TimeoutSeconds 10 } } |
-            Should -Throw '*not implemented*'
     }
 
     It 'can be mocked inside the module' {
