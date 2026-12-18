@@ -1,8 +1,8 @@
 # Index of the fixtures. Get-FixtureOutput in tests\TestHelpers.psm1 reads it.
 #
 # Origin:
-#   Captured     Real output of Command, unedited. Captured 2026-12-03 on the reference test device (COMPATIBILITY.md)
-#                by redirecting the command's output to a file, in an elevated session. Git may convert line endings.
+#   Captured     Real output of Command, unedited. Captured 2026-12-03 (unless Details gives another date) on the
+#                reference test device (COMPATIBILITY.md) by redirecting the command's output to a file, in an elevated session. Git may convert line endings.
 #   Derived      A copy of the DerivedFrom fixture with the edits given in Details.
 #   Constructed  Made by a test helper; nothing was captured.
 #
@@ -77,6 +77,34 @@
         Origin      = 'Derived'
         DerivedFrom = 'nvim-version-same'
         Details     = 'Version changed from v0.12.6 to v0.13.0; the other lines are unchanged.'
+    }
+    'git-version'                       = @{
+        File     = 'Tools\git-version.txt'
+        ExitCode = 0
+        Origin   = 'Captured'
+        Command  = 'git --version'
+        Details  = 'Captured 2026-12-17. Git for Windows 2.56.0; the version has a .windows.3 suffix.'
+    }
+    'node-version'                      = @{
+        File     = 'Tools\node-version.txt'
+        ExitCode = 0
+        Origin   = 'Captured'
+        Command  = 'node --version'
+        Details  = 'Captured 2026-12-17. Node.js 24.18.0, with a v prefix.'
+    }
+    'python-version'                    = @{
+        File     = 'Tools\python-version.txt'
+        ExitCode = 0
+        Origin   = 'Captured'
+        Command  = 'python --version'
+        Details  = 'Captured 2026-12-17. Python 3.14.6.'
+    }
+    'terraform-version'                 = @{
+        File     = 'Tools\terraform-version.txt'
+        ExitCode = 0
+        Origin   = 'Captured'
+        Command  = 'terraform --version'
+        Details  = 'Captured 2026-12-17. Terraform 1.16.6; later lines mention a newer version, which must not be read.'
     }
     'python-store-alias'                = @{
         Origin  = 'Constructed'
