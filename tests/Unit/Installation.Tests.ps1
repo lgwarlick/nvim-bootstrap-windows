@@ -1,6 +1,5 @@
 #Requires -Version 5.1
-# Unit tests for the installing functions (PHASE-03-installation.md, "Steps 1-3"). Blocks still tagged NotImplemented
-# were written before their functions exist.
+# Unit tests for the installing functions (PHASE-03-installation.md, "Steps 1-3").
 # Invoke-WinGet is always mocked. Its mock records an install, and the detection mocks then report the new program.
 
 BeforeAll {
@@ -193,7 +192,7 @@ Describe 'Get-PersistentPath' {
     }
 }
 
-Describe 'Install-Neovim' -Tag 'NotImplemented' {
+Describe 'Install-Neovim' {
     BeforeEach {
         $script:installed = $null
         Mock -ModuleName NeovimBootstrap Invoke-WinGet {
@@ -258,9 +257,69 @@ Describe 'Install-Neovim' -Tag 'NotImplemented' {
             $Command -eq 'install'
         }
     }
+
+    It 'reports <Action> with the previous version, for rollback (FR-61)' -ForEach @(
+        @{ Before = $null; WhatIf = $false; Action = 'Installed' }
+        @{ Before = '0.11.5'; WhatIf = $false; Action = 'Installed' }
+        @{ Before = '0.12.6'; WhatIf = $false; Action = 'Unchanged' }
+        @{ Before = '0.11.5'; WhatIf = $true; Action = 'WouldInstall' }
+    ) {
+        $script:installed = if ($Before) { [version] $Before }
+
+        $result = InModuleScope NeovimBootstrap -Parameters @{ WhatIf = $WhatIf } {
+            param($WhatIf) Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' -WhatIf:$WhatIf
+        }
+
+        $result.Name | Should -Be 'Neovim'
+        $result.Action | Should -Be $Action
+        $result.Version | Should -Be ([version] '0.12.6')
+        if ($Before) { $result.PreviousVersion | Should -Be ([version] $Before) } else { $result.PreviousVersion | Should -BeNullOrEmpty }
+    }
+
+    It 'refreshes PATH after installing, and not otherwise' {
+        InModuleScope NeovimBootstrap { Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' } | Out-Null
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 1 -Exactly
+
+        InModuleScope NeovimBootstrap { Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' } | Out-Null
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 1 -Exactly
+    }
+
+    It 'fails when the WinGet install fails, without refreshing PATH' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { throw 'winget install Neovim.Neovim failed with exit code 0x8A150006.' }
+
+        { InModuleScope NeovimBootstrap { Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' } } |
+            Should -Throw '*0x8A150006*'
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 0 -Exactly
+    }
+
+    It 'fails when Neovim does not report the pinned version after the install' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 } }
+        $script:installed = [version] '0.11.5'
+
+        { InModuleScope NeovimBootstrap { Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' } } |
+            Should -Throw '*0.11.5*0.12.6*'
+    }
+
+    It 'fails when Neovim is not found after the install' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 } }
+
+        { InModuleScope NeovimBootstrap { Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' } } |
+            Should -Throw '*not found*'
+    }
+
+    It 'previews the approved downgrade with -WhatIf without installing' {
+        $script:installed = [version] '0.13.0'
+
+        $result = InModuleScope NeovimBootstrap {
+            Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' -AllowDowngrade -WhatIf
+        }
+
+        $result.Action | Should -Be 'WouldInstall'
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter { $Command -eq 'install' }
+    }
 }
 
-Describe 'Install-TreeSitterCli' -Tag 'NotImplemented' {
+Describe 'Install-TreeSitterCli' {
     It 'changes nothing with -WhatIf (FR-71)' {
         Mock -ModuleName NeovimBootstrap Invoke-WinGet { [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 } }
         Mock -ModuleName NeovimBootstrap Find-Executable { }
@@ -273,5 +332,76 @@ Describe 'Install-TreeSitterCli' -Tag 'NotImplemented' {
         Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter {
             $Command -eq 'install'
         }
+    }
+}
+
+Describe 'Install-TreeSitterCli installs' {
+    BeforeEach {
+        # The mocked install puts tree-sitter on PATH at the version WinGet was asked for.
+        $script:treeSitterVersion = $null
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet {
+            if ($Command -eq 'install') { $script:treeSitterVersion = [version] $Version }
+            [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 }
+        }
+        Mock -ModuleName NeovimBootstrap Find-Executable { if ($script:treeSitterVersion) { 'X:\Links\tree-sitter.exe' } }
+        Mock -ModuleName NeovimBootstrap Get-ExecutableVersion { $script:treeSitterVersion }
+        Mock -ModuleName NeovimBootstrap Update-SessionPath { }
+    }
+
+    It 'installs the pinned version when tree-sitter is <State> (FR-20)' -ForEach @(
+        @{ State = 'absent'; Before = $null }
+        @{ State = 'at another version'; Before = '0.25.0' }
+    ) {
+        $script:treeSitterVersion = if ($Before) { [version] $Before }
+
+        $result = InModuleScope NeovimBootstrap { Install-TreeSitterCli -WinGetId 'tree-sitter.tree-sitter-cli' -Version '0.27.2' }
+
+        $result.Name | Should -Be 'tree-sitter-cli'
+        $result.Action | Should -Be 'Installed'
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 1 -Exactly -ParameterFilter {
+            $Command -eq 'install' -and $Id -eq 'tree-sitter.tree-sitter-cli' -and $Version -eq '0.27.2'
+        }
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 1 -Exactly
+        Should -Invoke -ModuleName NeovimBootstrap Find-Executable -ParameterFilter { $Name -eq 'tree-sitter' }
+    }
+
+    It 'changes nothing when the pinned version is installed' {
+        $script:treeSitterVersion = [version] '0.27.2'
+
+        $result = InModuleScope NeovimBootstrap { Install-TreeSitterCli -WinGetId 'tree-sitter.tree-sitter-cli' -Version '0.27.2' }
+
+        $result.Action | Should -Be 'Unchanged'
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter { $Command -eq 'install' }
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 0 -Exactly
+    }
+
+    It 'reports WouldInstall with -WhatIf' {
+        $result = InModuleScope NeovimBootstrap {
+            Install-TreeSitterCli -WinGetId 'tree-sitter.tree-sitter-cli' -Version '0.27.2' -WhatIf
+        }
+
+        $result.Action | Should -Be 'WouldInstall'
+    }
+
+    It 'fails when the WinGet install fails' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { throw 'winget install tree-sitter.tree-sitter-cli failed with exit code 0x8A150006.' }
+
+        { InModuleScope NeovimBootstrap { Install-TreeSitterCli -WinGetId 'tree-sitter.tree-sitter-cli' -Version '0.27.2' } } |
+            Should -Throw '*0x8A150006*'
+    }
+
+    It 'fails when tree-sitter is not found after the install' {
+        Mock -ModuleName NeovimBootstrap Find-Executable { }
+
+        { InModuleScope NeovimBootstrap { Install-TreeSitterCli -WinGetId 'tree-sitter.tree-sitter-cli' -Version '0.27.2' } } |
+            Should -Throw '*tree-sitter*not found*'
+    }
+
+    It 'fails when another tree-sitter earlier on PATH still answers after the install' {
+        $script:treeSitterVersion = [version] '0.25.0'
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 } }
+
+        { InModuleScope NeovimBootstrap { Install-TreeSitterCli -WinGetId 'tree-sitter.tree-sitter-cli' -Version '0.27.2' } } |
+            Should -Throw '*0.25.0*0.27.2*'
     }
 }

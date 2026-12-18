@@ -760,3 +760,133 @@ function Install-Dependency {
     $result.Action = 'Installed'
     return $result
 }
+
+function Install-Neovim {
+    <#
+    .SYNOPSIS
+        Installs the pinned Neovim with WinGet when it is absent or older, or newer with approval (FR-10 to FR-12),
+        and returns what was done.
+
+    .DESCRIPTION
+        Same version: changes nothing. Newer: installs the pinned (older) version only with -AllowDowngrade, which the
+        orchestrator passes after the approval in step 0; otherwise fails without changing anything. After an install,
+        refreshes the session PATH and requires Neovim to report the pinned version.
+
+        Returns Name, WinGetId, PreviousVersion (for rollback, FR-61), Version, and Action: Installed, Unchanged, or
+        WouldInstall (-WhatIf).
+
+    .PARAMETER WinGetId
+        The Neovim package ID from the release manifest.
+
+    .PARAMETER Version
+        The pinned Neovim version from the release manifest.
+
+    .PARAMETER AllowDowngrade
+        The downgrade was approved (prompt or -AllowNeovimDowngrade). -Force never sets it.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $WinGetId,
+        [Parameter(Mandatory)] [string] $Version,
+        [switch] $AllowDowngrade
+    )
+
+    $pinned = [version] $Version
+    $current = Get-InstalledNeovimVersion -WinGetId $WinGetId
+    $result = [pscustomobject] @{
+        Name            = 'Neovim'
+        WinGetId        = $WinGetId
+        PreviousVersion = $current
+        Version         = $pinned
+        Action          = 'Unchanged'
+    }
+
+    if ($current -and (ConvertTo-ComparableVersion $current) -eq (ConvertTo-ComparableVersion $pinned)) {
+        return $result
+    }
+    if ($current -and $current -gt $pinned -and -not $AllowDowngrade) {
+        throw ("Neovim $current is newer than this release's $pinned. Installing $pinned needs approval (the prompt " +
+            'or -AllowNeovimDowngrade); nothing was changed.')
+    }
+
+    $description = if ($current) { "Neovim $pinned over $current ($WinGetId)" } else { "Neovim $pinned ($WinGetId)" }
+    if (-not $PSCmdlet.ShouldProcess($description, 'Install with WinGet')) {
+        $result.Action = 'WouldInstall'
+        return $result
+    }
+    Invoke-WinGet -Command install -Id $WinGetId -Version $Version -Confirm:$false | Out-Null
+    Update-SessionPath -Confirm:$false
+
+    $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
+    if (-not $after) {
+        throw "Neovim $pinned was installed by WinGet but was not found afterwards."
+    }
+    if ((ConvertTo-ComparableVersion $after) -ne (ConvertTo-ComparableVersion $pinned)) {
+        throw "Neovim was installed, but it reports $after instead of $pinned."
+    }
+    $result.Action = 'Installed'
+    return $result
+}
+
+function Install-TreeSitterCli {
+    <#
+    .SYNOPSIS
+        Installs the pinned tree-sitter-cli with WinGet unless tree-sitter on PATH already reports that version
+        (FR-20), and returns what was done.
+
+    .DESCRIPTION
+        After an install, refreshes the session PATH and requires tree-sitter to be found at the pinned version, so
+        another tree-sitter earlier on PATH is reported instead of silently used.
+
+        Returns Name, WinGetId, PreviousVersion, Version, and Action: Installed, Unchanged, or WouldInstall (-WhatIf).
+
+    .PARAMETER WinGetId
+        The tree-sitter-cli package ID from the release manifest.
+
+    .PARAMETER Version
+        The pinned tree-sitter-cli version from the release manifest.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $WinGetId,
+        [Parameter(Mandatory)] [string] $Version
+    )
+
+    $pinned = [version] $Version
+    $current = $null
+    $path = Find-Executable -Name 'tree-sitter'
+    if ($path) {
+        $current = Get-ExecutableVersion -Path $path -Command 'tree-sitter'
+    }
+    $result = [pscustomobject] @{
+        Name            = 'tree-sitter-cli'
+        WinGetId        = $WinGetId
+        PreviousVersion = $current
+        Version         = $pinned
+        Action          = 'Unchanged'
+    }
+
+    if ($current -and (ConvertTo-ComparableVersion $current) -eq (ConvertTo-ComparableVersion $pinned)) {
+        return $result
+    }
+    if (-not $PSCmdlet.ShouldProcess("tree-sitter-cli $pinned ($WinGetId)", 'Install with WinGet')) {
+        $result.Action = 'WouldInstall'
+        return $result
+    }
+    Invoke-WinGet -Command install -Id $WinGetId -Version $Version -Confirm:$false | Out-Null
+    Update-SessionPath -Confirm:$false
+
+    $path = Find-Executable -Name 'tree-sitter'
+    if (-not $path) {
+        throw "tree-sitter-cli $pinned was installed by WinGet but tree-sitter was not found afterwards."
+    }
+    $after = Get-ExecutableVersion -Path $path -Command 'tree-sitter'
+    if ((ConvertTo-ComparableVersion $after) -ne (ConvertTo-ComparableVersion $pinned)) {
+        throw ("tree-sitter-cli was installed, but tree-sitter at $path reports $after instead of $pinned. Another " +
+            'tree-sitter may be earlier on PATH.')
+    }
+    $result.Action = 'Installed'
+    return $result
+}
