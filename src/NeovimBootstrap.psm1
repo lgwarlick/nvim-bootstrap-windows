@@ -371,3 +371,236 @@ function Get-ReleaseManifest {
     }
     return $manifest
 }
+
+# --- Detection ------------------------------------------------------------------------------------------------------
+# Read-only: finds programs and their versions (PHASE-03-installation.md, "Detection").
+
+# Arguments that make each Tier B program print its version. Programs not listed use --version.
+$script:VersionArguments = @{
+    zig  = @('version')
+    '7z' = @()
+}
+
+# Install folders checked when a program is not on PATH. The 7-Zip installer does not add itself to PATH
+# (COMPATIBILITY.md, known issue 1).
+$script:KnownInstallFolder = @{
+    '7z' = { Join-Path $env:ProgramFiles '7-Zip' }
+}
+
+function Find-Executable {
+    <#
+    .SYNOPSIS
+        Returns the full path of <Name>.exe in the first PATH folder that has it, or nothing.
+
+    .DESCRIPTION
+        App Execution Aliases in %LOCALAPPDATA%\Microsoft\WindowsApps are ignored: there, python.exe can be a stub
+        that opens the Microsoft Store instead of running Python (COMPATIBILITY.md, known issue 2). Nothing is run.
+
+    .PARAMETER Name
+        The program name without .exe, as in the release manifest's Command.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Name
+    )
+
+    $aliasFolder = $null
+    if ($env:LOCALAPPDATA) {
+        $aliasFolder = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')).TrimEnd('\')
+    }
+
+    foreach ($entry in ([string] $env:PATH).Split(';')) {
+        $folder = $entry.Trim().Trim('"')
+        if (-not $folder) {
+            continue
+        }
+        try {
+            $fullFolder = [System.IO.Path]::GetFullPath($folder).TrimEnd('\')
+        }
+        catch [System.ArgumentException], [System.NotSupportedException] {
+            continue
+        }
+        if ($aliasFolder -and $fullFolder -eq $aliasFolder) {
+            continue
+        }
+        $candidate = Join-Path $fullFolder "$Name.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+}
+
+function Get-ExecutableVersion {
+    <#
+    .SYNOPSIS
+        Runs a program with its version argument and returns the first version in its output.
+
+    .DESCRIPTION
+        Looks in the standard output first, then the error output. A run that fails or prints no version is an error;
+        the version is never guessed.
+
+    .PARAMETER Path
+        The full path of the program.
+
+    .PARAMETER Command
+        The program's name in the release manifest; selects the version argument.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $Command
+    )
+
+    $arguments = @('--version')
+    if ($script:VersionArguments.ContainsKey($Command)) {
+        $arguments = @($script:VersionArguments[$Command])
+    }
+    $description = (@($Path) + $arguments) -join ' '
+
+    $result = Invoke-ExternalProgram -FilePath $Path -ArgumentList $arguments -TimeoutSeconds 60
+    if ($result.ExitCode -ne 0) {
+        throw "$description failed with exit code $($result.ExitCode)."
+    }
+    foreach ($line in @($result.Output) + @($result.ErrorOutput)) {
+        $match = [regex]::Match([string] $line, '(?<![\d.])(\d+)\.(\d+)(?:\.(\d+))?')
+        if ($match.Success) {
+            return [version] $match.Value
+        }
+    }
+    throw "No version found in the output of $description."
+}
+
+function Get-WinGetListVersion {
+    <#
+    .SYNOPSIS
+        Returns the installed version of a package from the lines of winget list, or nothing when the output says
+        no package is installed.
+
+    .DESCRIPTION
+        Finds the row whose Id column is the package ID and reads the next column, Version. Output that has no such
+        row, or a version that does not parse, is an error.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Result,
+        [Parameter(Mandatory)] [string] $WinGetId
+    )
+
+    if ($Result.ExitCode -eq -1978335212) {
+        return
+    }
+    foreach ($line in @($Result.Output)) {
+        $tokens = @(([string] $line).Trim() -split '\s+')
+        $index = [array]::IndexOf([string[]] $tokens, $WinGetId)
+        if ($index -ge 0 -and $index + 1 -lt $tokens.Count) {
+            $parsed = $null
+            if ([version]::TryParse($tokens[$index + 1], [ref] $parsed)) {
+                return $parsed
+            }
+            throw "winget list shows $WinGetId with a version that is not understood: '$($tokens[$index + 1])'."
+        }
+    }
+    throw "winget list output has no row for $WinGetId. Output: $(@($Result.Output) -join ' / ')"
+}
+
+function Get-InstalledNeovimVersion {
+    <#
+    .SYNOPSIS
+        Returns the installed Neovim version, or nothing when Neovim is not installed (FR-11).
+
+    .DESCRIPTION
+        Neovim counts as installed only when WinGet lists the package and nvim.exe on PATH reports the same version.
+        Neovim on PATH that WinGet did not install is an error (FR-13), as is any disagreement between the two.
+
+    .PARAMETER WinGetId
+        The Neovim package ID from the release manifest.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param(
+        [Parameter(Mandatory)] [string] $WinGetId
+    )
+
+    $path = Find-Executable -Name 'nvim'
+    $listed = Get-WinGetListVersion -Result (Invoke-WinGet -Command list -Id $WinGetId) -WinGetId $WinGetId
+
+    if (-not $path -and -not $listed) {
+        return
+    }
+    if (-not $listed) {
+        throw ("Neovim at $path was not installed by WinGet ($WinGetId). The bootstrapper only manages the WinGet " +
+            'package, so it stops without changing anything. Uninstall that Neovim, then run the bootstrapper again.')
+    }
+    if (-not $path) {
+        throw ("WinGet lists $WinGetId $listed, but nvim.exe is not on PATH. Open a new PowerShell session so PATH " +
+            'is current, or repair the Neovim installation, then run the bootstrapper again.')
+    }
+
+    $result = Invoke-NeovimHeadless -ArgumentList '--version' -TimeoutSeconds 60
+    $line = @($result.Output | Where-Object { $_ -match '^NVIM v(\d+\.\d+\.\d+)' } | Select-Object -First 1)
+    if ($line.Count -eq 0) {
+        throw "nvim --version printed no 'NVIM v<version>' line. Output: $(@($result.Output) -join ' / ')"
+    }
+    $reported = [version] ([regex]::Match($line[0], '^NVIM v(\d+\.\d+\.\d+)').Groups[1].Value)
+    if ($reported -ne $listed) {
+        throw ("nvim.exe on PATH ($path) reports $reported, but WinGet lists $WinGetId $listed. Another Neovim may " +
+            'be earlier on PATH; remove it, then run the bootstrapper again.')
+    }
+    return $reported
+}
+
+function Get-DependencyStatus {
+    <#
+    .SYNOPSIS
+        Returns whether a Tier B dependency is Missing, Ok, or BelowMinimum, with the version found (FR-21, FR-22).
+
+    .DESCRIPTION
+        Looks on PATH (Store alias stubs ignored), then in the program's known install folder, if it has one.
+        Changes nothing.
+
+    .PARAMETER Dependency
+        One entry of the release manifest's Dependencies.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [hashtable] $Dependency
+    )
+
+    $command = $Dependency.Command
+    $path = Find-Executable -Name $command
+    if (-not $path -and $script:KnownInstallFolder.ContainsKey($command)) {
+        $candidate = Join-Path (& $script:KnownInstallFolder[$command]) "$command.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $path = $candidate
+        }
+    }
+
+    $minimum = $null
+    if ($Dependency.MinimumVersion) {
+        $minimum = [version] $Dependency.MinimumVersion
+    }
+    $found = $null
+    $status = 'Missing'
+    if ($path) {
+        $found = Get-ExecutableVersion -Path $path -Command $command
+        $status = 'Ok'
+        if ($minimum -and $found -lt $minimum) {
+            $status = 'BelowMinimum'
+        }
+    }
+
+    [pscustomobject] @{
+        Name           = $Dependency.Name
+        WinGetId       = $Dependency.WinGetId
+        Command        = $command
+        Status         = $status
+        FoundVersion   = $found
+        MinimumVersion = $minimum
+        TestedVersion  = [version] $Dependency.TestedVersion
+        Path           = $path
+    }
+}
