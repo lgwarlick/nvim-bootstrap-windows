@@ -634,3 +634,129 @@ function Get-DependencyStatus {
         Path           = $path
     }
 }
+
+# --- Installation ---------------------------------------------------------------------------------------------------
+# Steps 1-3 (ARCHITECTURE.md, Execution flow). Every install goes through ShouldProcess.
+
+function ConvertTo-ComparableVersion {
+    <#
+    .SYNOPSIS
+        Returns a version with missing parts set to 0, so 26.06 and 26.6.0 compare as equal.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param(
+        [Parameter(Mandatory)] [version] $Version
+    )
+
+    return New-Object System.Version $Version.Major, $Version.Minor, ([Math]::Max($Version.Build, 0)),
+        ([Math]::Max($Version.Revision, 0))
+}
+
+function Get-PersistentPath {
+    <#
+    .SYNOPSIS
+        Returns the PATH value Windows stores for the machine or the user. Only reads.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [ValidateSet('Machine', 'User')] [string] $Scope
+    )
+
+    return [string] [Environment]::GetEnvironmentVariable('Path', $Scope)
+}
+
+function Update-SessionPath {
+    <#
+    .SYNOPSIS
+        Rebuilds this session's PATH from the stored machine and user values, so programs installed during the run
+        are found (COMPATIBILITY.md, known issue 3).
+
+    .DESCRIPTION
+        The new PATH is the machine entries, then the user entries, then any entries that were only in this
+        session's PATH. Empty entries and duplicates (ignoring case and a trailing backslash) are dropped. Only this
+        process's environment changes; the stored values are never written.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $entries = New-Object System.Collections.Generic.List[string]
+    $sources = @((Get-PersistentPath -Scope Machine), (Get-PersistentPath -Scope User), [string] $env:PATH)
+    foreach ($source in $sources) {
+        foreach ($entry in ([string] $source).Split(';')) {
+            $trimmed = $entry.Trim()
+            if (-not $trimmed) {
+                continue
+            }
+            $key = $trimmed.TrimEnd('\')
+            if ($seen.Add($key)) {
+                $entries.Add($trimmed.TrimEnd('\'))
+            }
+        }
+    }
+
+    $newPath = $entries -join ';'
+    if ($PSCmdlet.ShouldProcess('PATH of this PowerShell session', 'Rebuild from the machine and user values')) {
+        $env:PATH = $newPath
+    }
+}
+
+function Install-Dependency {
+    <#
+    .SYNOPSIS
+        Installs the tested version of a Tier B dependency if it is missing (FR-21), and returns what was done.
+
+    .DESCRIPTION
+        Missing: installs the tested version with WinGet, refreshes the session PATH, and requires the program to be
+        found at that version afterwards. Ok: changes nothing. BelowMinimum is an error, because step 0 stops before
+        that case and a shared dependency is never upgraded or downgraded (ADR-007).
+
+        Returns Name, WinGetId, Version (the tested version), and Action: Installed, Unchanged, or WouldInstall
+        (-WhatIf). The orchestrator lists installed dependencies in its summary (ADR-020).
+
+    .PARAMETER Dependency
+        One entry of the release manifest's Dependencies.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [hashtable] $Dependency
+    )
+
+    $name = $Dependency.Name
+    $tested = [version] $Dependency.TestedVersion
+    $result = [pscustomobject] @{
+        Name     = $name
+        WinGetId = $Dependency.WinGetId
+        Version  = $tested
+        Action   = 'Unchanged'
+    }
+
+    $before = Get-DependencyStatus -Dependency $Dependency
+    if ($before.Status -eq 'Ok') {
+        return $result
+    }
+    if ($before.Status -ne 'Missing') {
+        throw ("$name $($before.FoundVersion) is below the minimum; shared dependencies are never upgraded or " +
+            'downgraded (ADR-007).')
+    }
+
+    if (-not $PSCmdlet.ShouldProcess("$name $($Dependency.TestedVersion) ($($Dependency.WinGetId))", 'Install with WinGet')) {
+        $result.Action = 'WouldInstall'
+        return $result
+    }
+    Invoke-WinGet -Command install -Id $Dependency.WinGetId -Version $Dependency.TestedVersion -Confirm:$false | Out-Null
+    Update-SessionPath -Confirm:$false
+
+    $after = Get-DependencyStatus -Dependency $Dependency
+    if ($after.Status -eq 'Missing') {
+        throw "$name was installed by WinGet but its program was not found afterwards."
+    }
+    if ((ConvertTo-ComparableVersion $after.FoundVersion) -ne (ConvertTo-ComparableVersion $tested)) {
+        throw "$name was installed, but the program found reports $($after.FoundVersion) instead of $tested."
+    }
+    $result.Action = 'Installed'
+    return $result
+}

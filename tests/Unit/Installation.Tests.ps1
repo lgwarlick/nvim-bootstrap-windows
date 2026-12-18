@@ -1,5 +1,6 @@
 #Requires -Version 5.1
-# Unit tests for the installing functions (PHASE-03-installation.md, "Steps 1-3"). Written before the functions exist.
+# Unit tests for the installing functions (PHASE-03-installation.md, "Steps 1-3"). Blocks still tagged NotImplemented
+# were written before their functions exist.
 # Invoke-WinGet is always mocked. Its mock records an install, and the detection mocks then report the new program.
 
 BeforeAll {
@@ -11,7 +12,7 @@ AfterAll {
     Remove-Module -Name NeovimBootstrap, TestHelpers -Force -ErrorAction SilentlyContinue
 }
 
-Describe 'Install-Dependency' -Tag 'NotImplemented' {
+Describe 'Install-Dependency' {
     BeforeEach {
         $script:status = 'Missing'
         Mock -ModuleName NeovimBootstrap Invoke-WinGet {
@@ -52,6 +53,143 @@ Describe 'Install-Dependency' -Tag 'NotImplemented' {
         Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter {
             $Command -eq 'install'
         }
+    }
+
+    It 'reports <Action> (ADR-020)' -ForEach @(
+        @{ Before = 'Missing'; WhatIf = $false; Action = 'Installed' }
+        @{ Before = 'Ok'; WhatIf = $false; Action = 'Unchanged' }
+        @{ Before = 'Missing'; WhatIf = $true; Action = 'WouldInstall' }
+    ) {
+        $script:status = $Before
+
+        $result = InModuleScope NeovimBootstrap -Parameters @{ Item = $git; WhatIf = $WhatIf } {
+            param($Item, $WhatIf) Install-Dependency -Dependency $Item -WhatIf:$WhatIf
+        }
+
+        $result.Name | Should -Be 'Git'
+        $result.WinGetId | Should -Be 'Git.Git'
+        $result.Action | Should -Be $Action
+    }
+
+    It 'does not refresh PATH when nothing was installed' {
+        $script:status = 'Ok'
+
+        InModuleScope NeovimBootstrap -Parameters @{ Item = $git } { param($Item) Install-Dependency -Dependency $Item } |
+            Out-Null
+
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 0 -Exactly
+    }
+
+    It 'fails when the WinGet install fails, without refreshing PATH' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { throw 'winget install Git.Git failed with exit code 0x8A150006.' }
+
+        { InModuleScope NeovimBootstrap -Parameters @{ Item = $git } { param($Item) Install-Dependency -Dependency $Item } } |
+            Should -Throw '*0x8A150006*'
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 0 -Exactly
+    }
+
+    It 'fails when the program is still not found after the install' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 } }
+
+        { InModuleScope NeovimBootstrap -Parameters @{ Item = $git } { param($Item) Install-Dependency -Dependency $Item } } |
+            Should -Throw '*Git*not found*'
+    }
+
+    It 'fails when the installed program reports another version than the tested one' {
+        Mock -ModuleName NeovimBootstrap Get-DependencyStatus {
+            [pscustomobject] @{ Name = 'Git'; Status = $script:status; FoundVersion = [version] '2.50.0' }
+        }
+
+        { InModuleScope NeovimBootstrap -Parameters @{ Item = $git } { param($Item) Install-Dependency -Dependency $Item } } |
+            Should -Throw '*2.50.0*2.56.1*'
+    }
+
+    It 'accepts a version that differs only in how it is written' {
+        $sevenZip = @{ Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = $null; TestedVersion = '26.06' }
+        Mock -ModuleName NeovimBootstrap Get-DependencyStatus {
+            [pscustomobject] @{ Name = '7-Zip'; Status = $script:status; FoundVersion = [version] '26.6.0' }
+        }
+
+        $result = InModuleScope NeovimBootstrap -Parameters @{ Item = $sevenZip } {
+            param($Item) Install-Dependency -Dependency $Item
+        }
+
+        $result.Action | Should -Be 'Installed'
+    }
+
+    It 'never installs over a version below the minimum (ADR-007)' {
+        $script:status = 'BelowMinimum'
+
+        { InModuleScope NeovimBootstrap -Parameters @{ Item = $git } { param($Item) Install-Dependency -Dependency $Item } } |
+            Should -Throw '*below*minimum*'
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly
+    }
+}
+
+Describe 'Update-SessionPath' {
+    BeforeEach {
+        $originalPath = $env:PATH
+        $script:machine = 'X:\Windows;X:\Program Files\Git\cmd'
+        $script:user = 'X:\Tools;X:\WinGet\Links'
+        Mock -ModuleName NeovimBootstrap Get-PersistentPath {
+            if ($Scope -eq 'Machine') { $script:machine } else { $script:user }
+        }
+    }
+
+    AfterEach {
+        $env:PATH = $originalPath
+    }
+
+    It 'rebuilds PATH from the machine value, then the user value (known issue 3)' {
+        $env:PATH = 'X:\Windows'
+
+        InModuleScope NeovimBootstrap { Update-SessionPath }
+
+        $env:PATH | Should -Be 'X:\Windows;X:\Program Files\Git\cmd;X:\Tools;X:\WinGet\Links'
+    }
+
+    It 'keeps folders added only to this session, after the others' {
+        $env:PATH = 'X:\Session Only;X:\Windows'
+
+        InModuleScope NeovimBootstrap { Update-SessionPath }
+
+        $env:PATH | Should -Be 'X:\Windows;X:\Program Files\Git\cmd;X:\Tools;X:\WinGet\Links;X:\Session Only'
+    }
+
+    It 'drops empty entries and duplicates that differ only in case or a trailing backslash' {
+        $script:user = ';x:\windows\;X:\WinGet\Links;;'
+        $env:PATH = ''
+
+        InModuleScope NeovimBootstrap { Update-SessionPath }
+
+        $env:PATH | Should -Be 'X:\Windows;X:\Program Files\Git\cmd;X:\WinGet\Links'
+    }
+
+    It 'leaves PATH unchanged with -WhatIf' {
+        $env:PATH = 'X:\Windows'
+
+        InModuleScope NeovimBootstrap { Update-SessionPath -WhatIf }
+
+        $env:PATH | Should -Be 'X:\Windows'
+    }
+
+    It 'reads the persistent values only through Get-PersistentPath' {
+        InModuleScope NeovimBootstrap { Update-SessionPath }
+
+        Should -Invoke -ModuleName NeovimBootstrap Get-PersistentPath -Times 1 -Exactly -ParameterFilter { $Scope -eq 'Machine' }
+        Should -Invoke -ModuleName NeovimBootstrap Get-PersistentPath -Times 1 -Exactly -ParameterFilter { $Scope -eq 'User' }
+    }
+}
+
+Describe 'Get-PersistentPath' {
+    It 'returns the <Scope> PATH as Windows stores it' -ForEach @(
+        @{ Scope = 'Machine' }
+        @{ Scope = 'User' }
+    ) {
+        $expected = [string] [Environment]::GetEnvironmentVariable('Path', $Scope)
+
+        InModuleScope NeovimBootstrap -Parameters @{ Scope = $Scope } { param($Scope) Get-PersistentPath -Scope $Scope } |
+            Should -Be $expected
     }
 }
 
