@@ -119,7 +119,8 @@ To be resolved in the phase that owns them; none may be worked around silently.
 1. **7-Zip is not on PATH.** The 7-Zip installer does not add itself to PATH, but mason.nvim looks for `7z` on PATH.
    A way to expose it to Neovim without changing unrelated settings must be chosen (Phase 03/05).
 2. **Python Store alias.** Windows can provide a `python.exe` App Execution Alias that opens the Microsoft Store
-   instead of running Python. Detection must not treat that stub as an installed Python (Phase 03).
+   instead of running Python. Detection must not treat that stub as an installed Python (Phase 03). Detection ignores
+   every App Execution Alias, as nothing is assumed to come from the Microsoft Store (REQUIREMENTS.md, Assumptions).
 3. **PATH refresh.** Programs installed by WinGet during a run are not on the current session's PATH until it is
    refreshed (Phase 03).
 4. **Old versions disappearing from WinGet.** Installing a tested version, and reinstalling a previous Neovim on
