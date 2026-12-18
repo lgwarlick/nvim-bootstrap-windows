@@ -372,6 +372,36 @@ function Get-ReleaseManifest {
     return $manifest
 }
 
+function Get-UnofferedPackage {
+    <#
+    .SYNOPSIS
+        Returns the packages whose exact version WinGet no longer offers (COMPATIBILITY.md, known issue 4).
+
+    .DESCRIPTION
+        Asks winget show for every package, so all missing versions are reported together, before anything is
+        installed. A package WinGet does not know at all also counts as not offered. Any other WinGet failure is an
+        error, as it says nothing about the version. Changes nothing.
+
+    .PARAMETER Package
+        The packages this run would install, each with WinGetId and Version.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Package
+    )
+
+    foreach ($item in $Package) {
+        $result = Invoke-WinGet -Command show -Id $item.WinGetId -Version $item.Version
+        if ($result.ExitCode -ne 0) {
+            [pscustomobject] @{
+                WinGetId = $item.WinGetId
+                Version  = $item.Version
+            }
+        }
+    }
+}
+
 # --- Detection ------------------------------------------------------------------------------------------------------
 # Read-only: finds programs and their versions (PHASE-03-installation.md, "Detection").
 

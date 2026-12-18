@@ -105,3 +105,89 @@ Describe 'Test-WinGetAvailable' {
         InModuleScope NeovimBootstrap { Test-WinGetAvailable } | Should -BeFalse
     }
 }
+
+Describe 'Get-UnofferedPackage' {
+    BeforeEach {
+        # Fixture per package ID; packages not listed are offered.
+        $script:showFixtures = @{}
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet {
+            $name = 'winget-show-neovim-offered'
+            if ($script:showFixtures.ContainsKey($Id)) {
+                $name = $script:showFixtures[$Id]
+            }
+            Get-FixtureOutput -Name $name
+        }
+        $packages = @(
+            @{ WinGetId = 'Neovim.Neovim'; Version = '0.12.6' }
+            @{ WinGetId = 'zig.zig'; Version = '0.17.1' }
+        )
+    }
+
+    It 'returns nothing when WinGet offers every version' {
+        InModuleScope NeovimBootstrap -Parameters @{ Packages = $packages } {
+            param($Packages)
+            Get-UnofferedPackage -Package $Packages
+        } | Should -BeNullOrEmpty
+
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 2 -Exactly -ParameterFilter { $Command -eq 'show' }
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 1 -Exactly -ParameterFilter {
+            $Id -eq 'zig.zig' -and $Version -eq '0.17.1'
+        }
+    }
+
+    It 'returns the package ID and version that WinGet no longer offers (known issue 4)' {
+        $script:showFixtures['zig.zig'] = 'winget-show-version-not-offered'
+
+        $unoffered = @(InModuleScope NeovimBootstrap -Parameters @{ Packages = $packages } {
+                param($Packages)
+                Get-UnofferedPackage -Package $Packages
+            })
+
+        $unoffered.Count | Should -Be 1
+        $unoffered[0].WinGetId | Should -Be 'zig.zig'
+        $unoffered[0].Version | Should -Be '0.17.1'
+    }
+
+    It 'checks every package, so all missing versions are reported together' {
+        $script:showFixtures['Neovim.Neovim'] = 'winget-show-version-not-offered'
+        $script:showFixtures['zig.zig'] = 'winget-show-version-not-offered'
+
+        @(InModuleScope NeovimBootstrap -Parameters @{ Packages = $packages } {
+                param($Packages)
+                Get-UnofferedPackage -Package $Packages
+            }).Count | Should -Be 2
+    }
+
+    It 'treats a package WinGet does not know at all as not offered' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { Get-FixtureOutput -Name 'winget-list-not-installed' }
+
+        @(InModuleScope NeovimBootstrap -Parameters @{ Packages = $packages } {
+                param($Packages)
+                Get-UnofferedPackage -Package $Packages
+            }).Count | Should -Be 2
+    }
+
+    It 'calls WinGet not at all when nothing will be installed' {
+        InModuleScope NeovimBootstrap { Get-UnofferedPackage -Package @() } | Should -BeNullOrEmpty
+
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly
+    }
+
+    It 'passes on a WinGet failure, which is not an answer about the version' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { throw 'winget show zig.zig failed with exit code 0x8A15000F.' }
+
+        { InModuleScope NeovimBootstrap -Parameters @{ Packages = $packages } {
+                param($Packages)
+                Get-UnofferedPackage -Package $Packages
+            } } | Should -Throw '*0x8A15000F*'
+    }
+
+    It 'changes nothing: only WinGet show is used' {
+        InModuleScope NeovimBootstrap -Parameters @{ Packages = $packages } {
+            param($Packages)
+            Get-UnofferedPackage -Package $Packages
+        } | Out-Null
+
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter { $Command -ne 'show' }
+    }
+}
