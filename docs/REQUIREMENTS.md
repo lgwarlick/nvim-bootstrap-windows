@@ -10,6 +10,9 @@ demonstrated.
 
 - WinGet is installed and usable by the current user.
 - The machine has internet access (WinGet, GitHub, Mason registry, npm, PyPI).
+- No component is installed from the Microsoft Store. Store-installed programs are reachable only through App
+  Execution Aliases, which detection ignores, so the release's tested version is installed via WinGet alongside any
+  Store copy. Managing such duplicates is up to the user.
 
 ## Functional requirements
 
