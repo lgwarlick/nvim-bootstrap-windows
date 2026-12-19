@@ -21,6 +21,8 @@
       decision IDs             is defined in docs/REQUIREMENTS.md (table rows) or docs/DECISIONS.md (headings).
       Release manifest         src/ReleaseManifest.psd1 has the release version and the Tier A and Tier B WinGet IDs
                                and versions in docs/COMPATIBILITY.md, and nothing else (ADR-018).
+      No file deletion in src  No PowerShell file under src\ calls Remove-Item or its aliases, [IO.File]::Delete, or
+                               [IO.Directory]::Delete (NFR-04, FR-62).
 
     The folders .git and TestResults are skipped.
 
@@ -54,6 +56,11 @@ if (-not $Root) {
 $script:SkippedFolders = @('.git', 'TestResults')
 $script:PowerShellExtensions = @('.ps1', '.psm1', '.psd1')
 $script:ScriptAnalyzerVersion = [version] '1.25.0'
+
+# File-deleting commands (with their aliases), and .NET types whose static Delete method removes files or folders.
+# -contains compares without case, as PowerShell resolves command and type names.
+$script:DeletingCommands = @('Remove-Item', 'rm', 'ri', 'rd', 'rmdir', 'del', 'erase')
+$script:DeletingTypes = @('IO.File', 'System.IO.File', 'IO.Directory', 'System.IO.Directory')
 
 # A drive letter, \Users\ or /Users/, then a name. A name starting with a character that marks a placeholder or a
 # variable (<name>, $env:USERNAME, %USERNAME%) is not a literal path.
@@ -242,6 +249,58 @@ function Test-HardcodedUserPath {
             foreach ($match in [regex]::Matches($line, $script:UserPathPattern)) {
                 New-ValidationFinding -Path $file.Path -Line $lineNumber `
                     -Message ("Hardcoded user-profile path '{0}'; resolve it from the environment." -f $match.Value)
+            }
+        }
+    }
+}
+
+function Test-NoFileDeletion {
+    <#
+    .SYNOPSIS
+        Returns a finding for every file-deleting command in the PowerShell files under src\ (NFR-04, FR-62):
+        Remove-Item and its aliases, and [IO.File]::Delete or [IO.Directory]::Delete. Uses the parser, so the words
+        in comments and strings do not count.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $source = Join-Path $Root 'src'
+    if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+        return
+    }
+    foreach ($file in Get-ValidationFile -Root $source -Extension $script:PowerShellExtensions) {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref] $tokens, [ref] $errors)
+        $path = Join-Path 'src' $file.Path
+
+        $commands = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)
+        foreach ($command in $commands) {
+            $name = $command.GetCommandName()
+            if (-not $name) {
+                continue
+            }
+            $shortName = $name.Substring($name.LastIndexOf('\') + 1)
+            if ($script:DeletingCommands -contains $shortName) {
+                New-ValidationFinding -Path $path -Line $command.Extent.StartLineNumber `
+                    -Message "File-deleting command '$name'; the bootstrapper never deletes files (NFR-04, FR-62)."
+            }
+        }
+
+        $calls = $ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static -and
+                $node.Expression -is [System.Management.Automation.Language.TypeExpressionAst] -and
+                $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                $node.Member.Value -eq 'Delete'
+            }, $true)
+        foreach ($call in $calls) {
+            if ($script:DeletingTypes -contains $call.Expression.TypeName.FullName) {
+                New-ValidationFinding -Path $path -Line $call.Extent.StartLineNumber `
+                    -Message ("File-deleting call '{0}'; the bootstrapper never deletes files (NFR-04, FR-62)." -f
+                        $call.Extent.Text)
             }
         }
     }
@@ -719,6 +778,7 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'Markdown links'; Command = 'Test-MarkdownLink' }
     [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
     [pscustomobject] @{ Name = 'Release manifest'; Command = 'Test-ReleaseManifest' }
+    [pscustomobject] @{ Name = 'No file deletion in src'; Command = 'Test-NoFileDeletion' }
 }
 
 function Test-GitHubActionsRun {
