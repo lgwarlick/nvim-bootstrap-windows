@@ -778,6 +778,79 @@ function Get-NeovimPath {
     }
 }
 
+function Get-FileHashList {
+    <#
+    .SYNOPSIS
+        Returns every file under a folder with its relative path, size, and SHA-256 hash, sorted by path. Reads only.
+
+    .DESCRIPTION
+        Hidden files are included; empty folders are not listed. Used to compare a configuration with the release
+        and to record and verify backups (ROLLBACK.md, "manifest.json").
+
+    .PARAMETER Path
+        The folder to list.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $root = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $files = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force)
+    $entries = foreach ($file in $files) {
+        [pscustomobject] @{
+            RelativePath = $file.FullName.Substring($root.Length + 1)
+            Size         = $file.Length
+            Sha256       = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        }
+    }
+    @($entries) | Sort-Object -Property RelativePath
+}
+
+function Test-ConfigurationCurrent {
+    <#
+    .SYNOPSIS
+        Returns $true when the live configuration is exactly the release's: the same files, with the same SHA-256
+        hashes, as src\config (FR-31, FR-70). Reads only.
+
+    .DESCRIPTION
+        A missing configuration folder, an extra or missing file, or any changed byte (line endings included) means
+        not current. Empty folders are ignored. File names are compared without case, as Windows does.
+
+    .PARAMETER ConfigPath
+        The live configuration folder, stdpath('config') (Get-NeovimPath).
+
+    .PARAMETER SourcePath
+        The release configuration. Default: the config folder next to this module.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $ConfigPath,
+        [string] $SourcePath = (Join-Path $PSScriptRoot 'config')
+    )
+
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Container)) {
+        return $false
+    }
+    $live = @{}
+    foreach ($entry in Get-FileHashList -Path $ConfigPath) {
+        $live[$entry.RelativePath.ToUpperInvariant()] = $entry.Sha256
+    }
+    $release = @(Get-FileHashList -Path $SourcePath)
+    if ($release.Count -ne $live.Count) {
+        return $false
+    }
+    foreach ($entry in $release) {
+        $key = $entry.RelativePath.ToUpperInvariant()
+        if (-not $live.ContainsKey($key) -or $live[$key] -ne $entry.Sha256) {
+            return $false
+        }
+    }
+    return $true
+}
+
 # --- Installation ---------------------------------------------------------------------------------------------------
 # Steps 1-3 (ARCHITECTURE.md, Execution flow). Every install goes through ShouldProcess.
 
