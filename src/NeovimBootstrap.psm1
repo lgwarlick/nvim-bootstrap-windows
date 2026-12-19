@@ -890,3 +890,89 @@ function Install-TreeSitterCli {
     $result.Action = 'Installed'
     return $result
 }
+
+# --- Run log --------------------------------------------------------------------------------------------------------
+# One log file per run under %LOCALAPPDATA%\nvim-bootstrap\logs (FR-80; ARCHITECTURE.md, "Run log"). A -WhatIf run
+# has no log, and logs are never deleted or overwritten.
+
+function New-BootstrapLog {
+    <#
+    .SYNOPSIS
+        Creates this run's empty log file and returns its path, or returns nothing with -WhatIf.
+
+    .DESCRIPTION
+        The file is %LOCALAPPDATA%\nvim-bootstrap\logs\<timestamp>.log, named by local time without ':' characters
+        (ROLLBACK.md, "Backup layout"). An existing file is never overwritten: a name already in use is an error.
+
+    .PARAMETER StartedAt
+        When the run started. The backup of the same run uses the same timestamp. Defaults to now.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param(
+        [datetime] $StartedAt = (Get-Date)
+    )
+
+    if (-not $env:LOCALAPPDATA) {
+        throw 'Cannot create the run log: the LOCALAPPDATA environment variable is not set.'
+    }
+    $folder = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\logs'
+    $path = Join-Path $folder ($StartedAt.ToString('yyyy-MM-ddTHH-mm-ss') + '.log')
+
+    if (-not $PSCmdlet.ShouldProcess($path, 'Create run log')) {
+        return
+    }
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+        New-Item -ItemType Directory -Path $folder -Confirm:$false | Out-Null
+    }
+    try {
+        # CreateNew fails if the file exists, so an earlier log is never replaced.
+        $stream = New-Object System.IO.FileStream $path, ([System.IO.FileMode]::CreateNew),
+            ([System.IO.FileAccess]::Write)
+        $stream.Dispose()
+    }
+    catch [System.IO.IOException] {
+        throw "Cannot create the run log ${path}: $($_.Exception.Message)"
+    }
+    return $path
+}
+
+function Write-BootstrapLog {
+    <#
+    .SYNOPSIS
+        Appends a message to the run log as UTF-8 without a BOM. Does nothing when the run has no log (-WhatIf).
+
+    .DESCRIPTION
+        Each line is "<yyyy-MM-dd HH:mm:ss> <LEVEL> <text>"; every line of a multi-line message gets the prefix. The
+        file must already exist (New-BootstrapLog), so a wrong path is an error rather than a new stray file.
+
+    .PARAMETER Path
+        The path New-BootstrapLog returned. Empty for a run without a log.
+
+    .PARAMETER Message
+        The text to record.
+
+    .PARAMETER Level
+        Info, Warning, or Error.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()] [AllowNull()] [string] $Path,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Message,
+        [ValidateSet('Info', 'Warning', 'Error')] [string] $Level = 'Info'
+    )
+
+    if (-not $Path) {
+        return
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Cannot write to the run log ${Path}: the file does not exist."
+    }
+
+    $prefix = '{0} {1,-7} ' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Level.ToUpperInvariant()
+    $builder = New-Object System.Text.StringBuilder
+    foreach ($line in ($Message -split "\r?\n")) {
+        [void] $builder.Append($prefix).Append($line).Append("`r`n")
+    }
+    [System.IO.File]::AppendAllText($Path, $builder.ToString(), (New-Object System.Text.UTF8Encoding $false))
+}
