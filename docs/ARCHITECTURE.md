@@ -177,6 +177,11 @@ anything (ADR-025).
   result, every change made, the backup path, any failure with its step, and every rollback action.
 - The log path is printed at the end of the run, especially for exit code 2, so manual recovery can start from it.
 - Logs are never deleted automatically. A `-WhatIf` run writes no log, because it must change nothing.
+- `<timestamp>` is the run's start in local time, `yyyy-MM-ddTHH-mm-ss` (the same form as backup folders in
+  ROLLBACK.md). An existing log is never overwritten: if the name is already in use, the run stops with an error.
+- The file is UTF-8 without a BOM. Each line is `<yyyy-MM-dd HH:mm:ss> <LEVEL> <text>`, with the level `INFO`,
+  `WARNING`, or `ERROR` padded to seven characters, for example `2026-11-25 14:03:07 INFO    Release 1.0.0`. Every
+  line of a multi-line message carries the same prefix.
 
 ### Session PATH refresh
 
