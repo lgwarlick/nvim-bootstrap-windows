@@ -138,6 +138,54 @@ Describe 'Test-HardcodedUserPath' {
     }
 }
 
+Describe 'Test-NoFileDeletion' {
+    It 'fails on <Code> in src with file and line (NFR-04, FR-62)' -ForEach @(
+        @{ Code = 'Remove-Item -LiteralPath $p' }
+        @{ Code = 'remove-item $p' }
+        @{ Code = 'rm $p' }
+        @{ Code = 'ri $p' }
+        @{ Code = 'rd $p' }
+        @{ Code = 'rmdir $p' }
+        @{ Code = 'del $p' }
+        @{ Code = 'erase $p' }
+        @{ Code = 'Microsoft.PowerShell.Management\Remove-Item $p' }
+        @{ Code = '[IO.File]::Delete($p)' }
+        @{ Code = '[System.IO.File]::Delete($p)' }
+        @{ Code = '[IO.Directory]::Delete($p, $true)' }
+        @{ Code = '[System.IO.Directory]::Delete($p)' }
+    ) {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\Bad.psm1' -Content "`$p = 'x'`r`n$Code`r`n"
+
+        $findings = @(Test-NoFileDeletion -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\Bad.psm1'
+        $findings[0].Line | Should -Be 2
+    }
+
+    It 'passes the word in a comment or a string, and other commands' {
+        $root = New-FixtureRoot
+        $content = "# Never use Remove-Item here.`r`n'del is not run'`r`nMove-Item -LiteralPath 'a' -Destination 'b'`r`n" +
+            "Remove-Module -Name X`r`n[IO.File]::Exists('a')`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Good.ps1' -Content $content
+
+        @(Test-NoFileDeletion -Root $root).Count | Should -Be 0
+    }
+
+    It 'checks only files under src' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'tests\Helper.ps1' -Content "Remove-Item 'x'`r`n"
+        Write-FixtureText -Root $root -RelativePath 'scripts\Tool.ps1' -Content "Remove-Item 'x'`r`n"
+
+        @(Test-NoFileDeletion -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes when there is no src folder' {
+        @(Test-NoFileDeletion -Root (New-FixtureRoot)).Count | Should -Be 0
+    }
+}
+
 Describe 'Test-FileEncoding' {
     It 'passes UTF-8 without a byte order mark, including non-ASCII text' {
         $root = New-FixtureRoot
