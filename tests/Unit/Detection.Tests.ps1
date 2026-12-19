@@ -178,11 +178,17 @@ Describe 'Get-InstalledNeovimVersion' {
             Should -Throw '*not installed by WinGet*'
     }
 
-    It 'fails when WinGet lists Neovim but nvim.exe is not on PATH' {
-        $script:neovimPath = $null
+    It 'leaves the session PATH alone when nvim.exe is on PATH, or Neovim is absent' -ForEach @(
+        @{ ListFixture = 'winget-list-neovim-same'; NeovimPath = 'X:\Neovim\bin\nvim.exe' }
+        @{ ListFixture = 'winget-list-not-installed'; NeovimPath = $null }
+    ) {
+        $script:listFixture = $ListFixture
+        $script:neovimPath = $NeovimPath
+        Mock -ModuleName NeovimBootstrap Update-SessionPath { }
 
-        { InModuleScope NeovimBootstrap { Get-InstalledNeovimVersion -WinGetId 'Neovim.Neovim' } } |
-            Should -Throw '*0.12.6*not on PATH*'
+        InModuleScope NeovimBootstrap { Get-InstalledNeovimVersion -WinGetId 'Neovim.Neovim' } | Out-Null
+
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 0 -Exactly
     }
 
     It 'fails when the Neovim on PATH reports a different version than WinGet lists' {
@@ -274,6 +280,111 @@ Describe 'Get-DependencyStatus' {
         { InModuleScope NeovimBootstrap -Parameters @{ Item = $git } {
                 param($Item) Get-DependencyStatus -Dependency $Item
             } } | Should -Throw '*No version*'
+    }
+}
+
+Describe 'Get-InstalledNeovimVersion when WinGet lists Neovim but nvim.exe is not on PATH' {
+    # Real files and the real Find-Executable in a sandbox: PATH starts with one empty folder, and Program Files
+    # points into the sandbox. Update-SessionPath is mocked; $script:rebuiltPath is what it sets PATH to.
+    BeforeEach {
+        $originalPath = $env:PATH
+        $originalProgramFiles = $env:ProgramFiles
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $env:ProgramFiles = Join-Path $sandbox.Root 'Program Files'
+        $emptyFolder = Join-Path $sandbox.Root 'Empty'
+        New-Item -ItemType Directory -Path $emptyFolder | Out-Null
+        $env:PATH = $emptyFolder
+        $script:rebuiltPath = $emptyFolder
+        $msiFolder = Join-Path $env:ProgramFiles 'Neovim\bin'
+        $persistentBefore = @(
+            [Environment]::GetEnvironmentVariable('Path', 'Machine'),
+            [Environment]::GetEnvironmentVariable('Path', 'User')
+        )
+
+        $log = InModuleScope NeovimBootstrap { New-BootstrapLog }
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { Get-FixtureOutput -Name 'winget-list-neovim-same' }
+        Mock -ModuleName NeovimBootstrap Invoke-NeovimHeadless { Get-FixtureOutput -Name 'nvim-version-same' }
+        Mock -ModuleName NeovimBootstrap Update-SessionPath { $env:PATH = $script:rebuiltPath }
+
+        function Add-FakeNeovim {
+            param([Parameter(Mandatory)] [string] $Folder)
+            New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+            $exe = Join-Path $Folder 'nvim.exe'
+            [System.IO.File]::WriteAllText($exe, '')
+            return $exe
+        }
+
+        # Returns the version and any warnings (merged into the output, so none reach the console).
+        function Get-NeovimVersionWithLog {
+            InModuleScope NeovimBootstrap -Parameters @{ LogPath = $log } {
+                param($LogPath) Get-InstalledNeovimVersion -WinGetId 'Neovim.Neovim' -LogPath $LogPath 3>&1
+            }
+        }
+    }
+
+    AfterEach {
+        $env:PATH = $originalPath
+        $env:ProgramFiles = $originalProgramFiles
+        Exit-TestSandbox -Sandbox $sandbox
+    }
+
+    It 'rebuilds the session PATH first and uses nvim.exe found there (FR-11)' {
+        $rebuiltFolder = Join-Path $sandbox.Root 'Rebuilt'
+        Add-FakeNeovim -Folder $rebuiltFolder | Out-Null
+        Add-FakeNeovim -Folder $msiFolder | Out-Null
+        $script:rebuiltPath = "$emptyFolder;$rebuiltFolder"
+
+        $version = Get-NeovimVersionWithLog
+
+        $version | Should -Be ([version] '0.12.6')
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 1 -Exactly
+        $env:PATH | Should -Be "$emptyFolder;$rebuiltFolder"
+        Get-Content -Path $log -Raw | Should -BeLike '*rebuilt*session PATH*'
+    }
+
+    It 'adds the Neovim install folder to the session PATH when the rebuilt PATH still lacks nvim.exe (FR-11)' {
+        Add-FakeNeovim -Folder $msiFolder | Out-Null
+
+        $output = @(Get-NeovimVersionWithLog)
+        $version = $output | Where-Object { $_ -is [version] }
+        $warnings = $output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }
+
+        $version | Should -Be ([version] '0.12.6')
+        @($env:PATH.Split(';')) | Should -Contain $msiFolder
+        Get-Content -Path $log -Raw | Should -BeLike "*$msiFolder*"
+        @($warnings) -join ' ' | Should -BeLike '*this session*repair*'
+    }
+
+    It 'never writes the persistent machine or user PATH' {
+        Add-FakeNeovim -Folder $msiFolder | Out-Null
+
+        Get-NeovimVersionWithLog | Out-Null
+
+        $after = @(
+            [Environment]::GetEnvironmentVariable('Path', 'Machine'),
+            [Environment]::GetEnvironmentVariable('Path', 'User')
+        )
+        $after | Should -Be $persistentBefore
+    }
+
+    It 'still makes nvim.exe reachable in a -WhatIf run, which has no log (FR-71)' {
+        Add-FakeNeovim -Folder $msiFolder | Out-Null
+
+        $version = InModuleScope NeovimBootstrap {
+            $WhatIfPreference = $true
+            Get-InstalledNeovimVersion -WinGetId 'Neovim.Neovim' 3>$null
+        }
+
+        $version | Should -Be ([version] '0.12.6')
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 1 -Exactly -ParameterFilter {
+            $WhatIf -eq $false
+        }
+        @($env:PATH.Split(';')) | Should -Contain $msiFolder
+    }
+
+    It 'stops with instructions when nvim.exe is in neither place (FR-11)' {
+        { Get-NeovimVersionWithLog } | Should -Throw '*0.12.6*not on PATH*'
+        $env:PATH | Should -Be $emptyFolder
     }
 }
 
