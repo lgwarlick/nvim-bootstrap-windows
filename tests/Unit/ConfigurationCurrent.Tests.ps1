@@ -76,12 +76,19 @@ Describe 'Test-ConfigurationCurrent' {
     }
 
     It 'changes nothing in the live configuration' {
-        $before = @(Get-ChildItem -Path $live -Recurse -Force | ForEach-Object { '{0}|{1}' -f $_.FullName, $_.LastWriteTimeUtc.Ticks })
+        # Files only: Windows may update a folder's last write time a moment after a file in it was created, so
+        # folder times are not a reliable sign of a change.
+        $snapshot = {
+            @(Get-ChildItem -Path $live -Recurse -Force -File | Sort-Object -Property FullName | ForEach-Object {
+                    '{0}|{1}|{2}|{3}' -f $_.FullName, $_.Length, $_.LastWriteTimeUtc.Ticks,
+                        (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+                })
+        }
+        $before = & $snapshot
 
         Test-Current -Live $live -Source $source | Out-Null
 
-        @(Get-ChildItem -Path $live -Recurse -Force | ForEach-Object { '{0}|{1}' -f $_.FullName, $_.LastWriteTimeUtc.Ticks }) |
-            Should -Be $before
+        & $snapshot | Should -Be $before
     }
 }
 
