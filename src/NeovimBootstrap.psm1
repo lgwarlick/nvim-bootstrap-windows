@@ -1113,12 +1113,16 @@ function Invoke-BootstrapPreflight {
 
     .PARAMETER AllowNeovimDowngrade
         Approves installing the pinned Neovim over a newer one without a prompt (FR-12).
+
+    .PARAMETER Preview
+        A -WhatIf run: a downgrade that needs approval is reported in Notes instead of asked, and nothing stops.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
         [string] $LogPath,
-        [switch] $AllowNeovimDowngrade
+        [switch] $AllowNeovimDowngrade,
+        [switch] $Preview
     )
 
     if (-not (Test-IsElevated)) {
@@ -1160,10 +1164,17 @@ function Invoke-BootstrapPreflight {
     $needsNeovim = -not $neovim -or
         (ConvertTo-ComparableVersion $neovim) -ne (ConvertTo-ComparableVersion $pinnedNeovim)
     $allowDowngrade = $false
+    $notes = New-Object System.Collections.Generic.List[string]
     if ($neovim -and (ConvertTo-ComparableVersion $neovim) -gt (ConvertTo-ComparableVersion $pinnedNeovim)) {
         if ($AllowNeovimDowngrade) {
             $allowDowngrade = $true
             Write-BootstrapLog -Path $LogPath -Message "Installing Neovim $pinnedNeovim over $neovim approved by -AllowNeovimDowngrade."
+        }
+        elseif ($Preview) {
+            # Nothing is installed in a preview, so the install step only reports; the approval is not asked.
+            $allowDowngrade = $true
+            $notes.Add(("Installing Neovim $pinnedNeovim over $neovim needs approval: answer the prompt in a real " +
+                'run, or use -AllowNeovimDowngrade.'))
         }
         elseif (Confirm-NeovimDowngrade -InstalledVersion $neovim -PinnedVersion $pinnedNeovim) {
             $allowDowngrade = $true
@@ -1215,6 +1226,7 @@ function Invoke-BootstrapPreflight {
         NeovimVersion  = $neovim
         AllowDowngrade = $allowDowngrade
         Warnings       = @($neovimWarnings)
+        Notes          = $notes.ToArray()
     }
 }
 
@@ -1267,7 +1279,8 @@ function Invoke-NeovimBootstrap {
     try {
         try {
             $run.LogPath = New-BootstrapLog -Confirm:$false
-            $preflight = Invoke-BootstrapPreflight -LogPath $run.LogPath -AllowNeovimDowngrade:$AllowNeovimDowngrade
+            $preflight = Invoke-BootstrapPreflight -LogPath $run.LogPath -AllowNeovimDowngrade:$AllowNeovimDowngrade `
+                -Preview:$isWhatIf
         }
         catch {
             $run.ExitCode = 3
@@ -1336,6 +1349,9 @@ function Invoke-NeovimBootstrap {
         }
         if (-not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' })) {
             $lines.Add('Nothing to change.')
+        }
+        foreach ($note in $preflight.Notes) {
+            $lines.Add($note)
         }
         if (@($warnings | Where-Object { [string] $_ -like '*this session only*' })) {
             $lines.Add(('Neovim was added to the PATH of this session only and may not start in new sessions; ' +
