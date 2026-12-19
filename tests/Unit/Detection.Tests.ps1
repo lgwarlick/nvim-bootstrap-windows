@@ -314,11 +314,16 @@ Describe 'Get-InstalledNeovimVersion when WinGet lists Neovim but nvim.exe is no
             return $exe
         }
 
-        # Returns the version and any warnings (merged into the output, so none reach the console).
+        # Returns the version, warnings, and messages (merged into the output, so none reach the console).
         function Get-NeovimVersionWithLog {
             InModuleScope NeovimBootstrap -Parameters @{ LogPath = $log } {
-                param($LogPath) Get-InstalledNeovimVersion -WinGetId 'Neovim.Neovim' -LogPath $LogPath 3>&1
+                param($LogPath) Get-InstalledNeovimVersion -WinGetId 'Neovim.Neovim' -LogPath $LogPath 3>&1 6>&1
             }
+        }
+
+        function Get-MessageText {
+            param([object[]] $Output)
+            @($Output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) -join ' '
         }
     }
 
@@ -334,9 +339,10 @@ Describe 'Get-InstalledNeovimVersion when WinGet lists Neovim but nvim.exe is no
         Add-FakeNeovim -Folder $msiFolder | Out-Null
         $script:rebuiltPath = "$emptyFolder;$rebuiltFolder"
 
-        $version = Get-NeovimVersionWithLog
+        $output = @(Get-NeovimVersionWithLog)
 
-        $version | Should -Be ([version] '0.12.6')
+        $output | Where-Object { $_ -is [version] } | Should -Be ([version] '0.12.6')
+        Get-MessageText $output | Should -BeLike '*Rebuilt*PATH*'
         Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 1 -Exactly
         $env:PATH | Should -Be "$emptyFolder;$rebuiltFolder"
         Get-Content -Path $log -Raw | Should -BeLike '*rebuilt*session PATH*'
@@ -385,6 +391,14 @@ Describe 'Get-InstalledNeovimVersion when WinGet lists Neovim but nvim.exe is no
     It 'stops with instructions when nvim.exe is in neither place (FR-11)' {
         { Get-NeovimVersionWithLog } | Should -Throw '*0.12.6*not on PATH*'
         $env:PATH | Should -Be $emptyFolder
+    }
+
+    It 'prints no rebuild message when rebuilding did not change PATH' {
+        Add-FakeNeovim -Folder $msiFolder | Out-Null
+
+        $output = @(Get-NeovimVersionWithLog)
+
+        Get-MessageText $output | Should -Not -BeLike '*Rebuilt*'
     }
 }
 

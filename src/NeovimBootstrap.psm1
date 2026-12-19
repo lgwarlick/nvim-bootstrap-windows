@@ -561,7 +561,11 @@ function Add-NeovimToSessionPath {
         [string] $LogPath
     )
 
+    $before = $env:PATH
     Update-SessionPath -WhatIf:$false -Confirm:$false
+    if ($env:PATH -cne $before) {
+        Write-BootstrapMessage 'Rebuilt the PATH of this session from the machine and user values to look for nvim.exe.'
+    }
     $path = Find-Executable -Name 'nvim'
     if ($path) {
         Write-BootstrapLog -Path $LogPath -Message "nvim.exe was not on PATH; rebuilt the session PATH and found $path."
@@ -1032,4 +1036,322 @@ function Write-BootstrapLog {
         [void] $builder.Append($prefix).Append($line).Append("`r`n")
     }
     [System.IO.File]::AppendAllText($Path, $builder.ToString(), (New-Object System.Text.UTF8Encoding $false))
+}
+
+# --- Orchestration --------------------------------------------------------------------------------------------------
+# Steps 0-3 of the execution flow (ARCHITECTURE.md, "Execution flow" and "Exit codes"). Later phases add steps 4-8.
+
+function Write-BootstrapMessage {
+    <#
+    .SYNOPSIS
+        Shows a message on the console. It goes to the information stream, so it is never mixed into the output.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Message
+    )
+
+    Write-Information -MessageData $Message -InformationAction Continue
+}
+
+function Test-InteractiveSession {
+    <#
+    .SYNOPSIS
+        Returns $true when a prompt can be answered: the session is interactive and was not started with
+        -NonInteractive.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    if (-not [Environment]::UserInteractive) {
+        return $false
+    }
+    foreach ($argument in [Environment]::GetCommandLineArgs()) {
+        if ($argument -like '-noni*') {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Confirm-NeovimDowngrade {
+    <#
+    .SYNOPSIS
+        Asks whether to install the release's older Neovim over the newer one installed (FR-12). Returns $true only
+        when the user agrees.
+
+    .DESCRIPTION
+        Always asks, even with -Force: -Force never approves a downgrade (ARCHITECTURE.md, "-WhatIf, approval, and
+        -Force"). In a session that cannot answer a prompt, returns $false without asking.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidShouldContinueWithoutForce', '',
+        Justification = 'FR-12: -Force must never approve a Neovim downgrade; -AllowNeovimDowngrade is the bypass.')]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [version] $InstalledVersion,
+        [Parameter(Mandatory)] [version] $PinnedVersion
+    )
+
+    if (-not (Test-InteractiveSession)) {
+        return $false
+    }
+    $query = ("Neovim $InstalledVersion is installed, and this release uses Neovim $PinnedVersion. Install " +
+        "$PinnedVersion, replacing the newer version?")
+    return $PSCmdlet.ShouldContinue($query, 'Install an older Neovim')
+}
+
+function Invoke-BootstrapPreflight {
+    <#
+    .SYNOPSIS
+        Step 0: runs every check and approval that does not depend on an install, and returns what steps 1-3 need.
+        Changes nothing; any failure is an error.
+
+    .PARAMETER LogPath
+        The run log, or empty for a run without a log.
+
+    .PARAMETER AllowNeovimDowngrade
+        Approves installing the pinned Neovim over a newer one without a prompt (FR-12).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string] $LogPath,
+        [switch] $AllowNeovimDowngrade
+    )
+
+    if (-not (Test-IsElevated)) {
+        throw 'This session is not elevated. Open PowerShell with "Run as administrator", then run the bootstrapper again.'
+    }
+    if (-not (Test-SupportedArchitecture)) {
+        throw 'This machine is not x64. The bootstrapper supports only Windows 11 on x64.'
+    }
+    if (-not (Test-WinGetAvailable)) {
+        throw 'WinGet (winget.exe) was not found on PATH. Install or repair WinGet, then run the bootstrapper again.'
+    }
+    $manifest = Get-ReleaseManifest
+    Write-BootstrapLog -Path $LogPath -Message "Release $($manifest.ReleaseVersion)"
+
+    # Shared dependencies (Tier B): all are detected first, so every one below its minimum is reported together.
+    $dependencies = New-Object System.Collections.Generic.List[object]
+    $belowMinimum = New-Object System.Collections.Generic.List[string]
+    foreach ($dependency in $manifest.Dependencies) {
+        $status = Get-DependencyStatus -Dependency $dependency
+        Write-BootstrapLog -Path $LogPath -Message ("Detected {0}: {1} {2}" -f $dependency.Name, $status.Status,
+            $status.FoundVersion).TrimEnd()
+        if ($status.Status -eq 'BelowMinimum') {
+            $belowMinimum.Add("$($dependency.Name) $($status.FoundVersion) is below the minimum $($dependency.MinimumVersion).")
+        }
+        $dependencies.Add([pscustomobject] @{ Dependency = $dependency; Status = $status })
+    }
+    if ($belowMinimum.Count -gt 0) {
+        throw ("The bootstrapper never upgrades shared dependencies. Upgrade these yourself, then run it again:`n  " +
+            ($belowMinimum -join "`n  "))
+    }
+
+    # Neovim (Tier A). Detection fails for Neovim not installed by WinGet (FR-13).
+    $neovimWarnings = @()
+    $pinnedNeovim = [version] $manifest.Neovim.Version
+    $neovim = Get-InstalledNeovimVersion -WinGetId $manifest.Neovim.WinGetId -LogPath $LogPath `
+        -WarningVariable neovimWarnings
+    $neovimText = if ($neovim) { [string] $neovim } else { 'not installed' }
+    Write-BootstrapLog -Path $LogPath -Message "Detected Neovim: $neovimText"
+    $needsNeovim = -not $neovim -or
+        (ConvertTo-ComparableVersion $neovim) -ne (ConvertTo-ComparableVersion $pinnedNeovim)
+    $allowDowngrade = $false
+    if ($neovim -and (ConvertTo-ComparableVersion $neovim) -gt (ConvertTo-ComparableVersion $pinnedNeovim)) {
+        if ($AllowNeovimDowngrade) {
+            $allowDowngrade = $true
+            Write-BootstrapLog -Path $LogPath -Message "Installing Neovim $pinnedNeovim over $neovim approved by -AllowNeovimDowngrade."
+        }
+        elseif (Confirm-NeovimDowngrade -InstalledVersion $neovim -PinnedVersion $pinnedNeovim) {
+            $allowDowngrade = $true
+            Write-BootstrapLog -Path $LogPath -Message "Installing Neovim $pinnedNeovim over $neovim approved at the prompt."
+        }
+        else {
+            throw ("Neovim $neovim is newer than this release's $pinnedNeovim, and installing $pinnedNeovim was not " +
+                'approved. Approve it at the prompt, or run again with -AllowNeovimDowngrade.')
+        }
+    }
+
+    # tree-sitter-cli (Tier A).
+    $pinnedTreeSitter = [version] $manifest.TreeSitterCli.Version
+    $treeSitter = $null
+    $treeSitterPath = Find-Executable -Name 'tree-sitter'
+    if ($treeSitterPath) {
+        $treeSitter = Get-ExecutableVersion -Path $treeSitterPath -Command 'tree-sitter'
+    }
+    $treeSitterText = if ($treeSitter) { [string] $treeSitter } else { 'not installed' }
+    Write-BootstrapLog -Path $LogPath -Message "Detected tree-sitter-cli: $treeSitterText"
+    $needsTreeSitter = -not $treeSitter -or
+        (ConvertTo-ComparableVersion $treeSitter) -ne (ConvertTo-ComparableVersion $pinnedTreeSitter)
+
+    # Every version this run would install must still be offered (COMPATIBILITY.md, known issue 4).
+    $packages = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in $dependencies) {
+        if ($entry.Status.Status -eq 'Missing') {
+            $packages.Add([pscustomobject] @{ WinGetId = $entry.Dependency.WinGetId; Version = $entry.Dependency.TestedVersion })
+        }
+    }
+    if ($needsNeovim) {
+        $packages.Add([pscustomobject] @{ WinGetId = $manifest.Neovim.WinGetId; Version = $manifest.Neovim.Version })
+    }
+    if ($needsTreeSitter) {
+        $packages.Add([pscustomobject] @{ WinGetId = $manifest.TreeSitterCli.WinGetId; Version = $manifest.TreeSitterCli.Version })
+    }
+    if ($packages.Count -gt 0) {
+        $unoffered = @(Get-UnofferedPackage -Package $packages.ToArray())
+        if ($unoffered.Count -gt 0) {
+            $names = @($unoffered | ForEach-Object { "$($_.WinGetId) $($_.Version)" }) -join ', '
+            throw ("WinGet no longer offers a version this release installs: $names. Nothing was changed; a newer " +
+                'release of the bootstrapper is needed.')
+        }
+    }
+
+    [pscustomobject] @{
+        Manifest       = $manifest
+        Dependencies   = $dependencies.ToArray()
+        NeovimVersion  = $neovim
+        AllowDowngrade = $allowDowngrade
+        Warnings       = @($neovimWarnings)
+    }
+}
+
+function Invoke-NeovimBootstrap {
+    <#
+    .SYNOPSIS
+        Runs the bootstrapper's steps in order and returns the exit code, the summary message, and the run state.
+
+    .DESCRIPTION
+        Steps 0-3 (ARCHITECTURE.md, "Execution flow"): preflight, then shared dependencies, Neovim, and
+        tree-sitter-cli. Exit codes (NFR-09): 0 success, including -WhatIf and "nothing to change"; 1 a step failed
+        (shared dependencies installed earlier in the run are kept and listed, ADR-020); 3 stopped in step 0 before
+        changing anything.
+
+        Each run except -WhatIf writes a log (FR-80) and names it in the summary. A -WhatIf run leaves the session
+        PATH as it found it, and says so if detection had changed it.
+
+        Returns ExitCode, Message, LogPath, PreviousNeovimVersion (for rollback, FR-61), and Results (what each
+        installing function did).
+
+    .PARAMETER Force
+        Accepted now so bootstrap.ps1 can pass it on; Phase 04 uses it to approve replacing a configuration. It
+        never approves a Neovim downgrade.
+
+    .PARAMETER AllowNeovimDowngrade
+        Approves installing the pinned Neovim over a newer one without a prompt (FR-12).
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Force',
+        Justification = 'Part of the documented interface; the configuration approval that uses it arrives in Phase 04.')]
+    [OutputType([pscustomobject])]
+    param(
+        [switch] $Force,
+        [switch] $AllowNeovimDowngrade
+    )
+
+    $isWhatIf = [bool] $WhatIfPreference
+    $savedPath = $env:PATH
+    $run = [pscustomobject] @{
+        ExitCode              = 0
+        Message               = ''
+        LogPath               = $null
+        PreviousNeovimVersion = $null
+        Results               = @()
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $results = New-Object System.Collections.Generic.List[object]
+    $warnings = New-Object System.Collections.Generic.List[object]
+
+    try {
+        try {
+            $run.LogPath = New-BootstrapLog -Confirm:$false
+            $preflight = Invoke-BootstrapPreflight -LogPath $run.LogPath -AllowNeovimDowngrade:$AllowNeovimDowngrade
+        }
+        catch {
+            $run.ExitCode = 3
+            $lines.Add("Stopped before changing anything: $($_.Exception.Message)")
+            Write-BootstrapLog -Path $run.LogPath -Message "Stopped in step 0: $($_.Exception.Message)" -Level Error
+            return $run
+        }
+        $run.PreviousNeovimVersion = $preflight.NeovimVersion
+        foreach ($warning in $preflight.Warnings) {
+            $warnings.Add($warning)
+        }
+        $manifest = $preflight.Manifest
+
+        $step = 'step 1 (shared dependencies)'
+        $kept = New-Object System.Collections.Generic.List[string]
+        try {
+            foreach ($entry in $preflight.Dependencies) {
+                $result = Install-Dependency -Dependency $entry.Dependency
+                $results.Add($result)
+                if ($entry.Status.Status -eq 'Missing' -and -not $isWhatIf) {
+                    $kept.Add("$($entry.Dependency.Name) $($entry.Dependency.TestedVersion)")
+                }
+                # The summary shows the version found for an unchanged dependency, and the manifest's spelling
+                # (26.06, not 26.6) for one that is installed.
+                if ($result -and $result.Action -eq 'Unchanged' -and $entry.Status.FoundVersion) {
+                    $result.Version = $entry.Status.FoundVersion
+                }
+                elseif ($result) {
+                    $result.Version = $entry.Dependency.TestedVersion
+                }
+            }
+
+            $step = 'step 2 (Neovim)'
+            $installWarnings = @()
+            $result = Install-Neovim -WinGetId $manifest.Neovim.WinGetId -Version $manifest.Neovim.Version `
+                -AllowDowngrade:$preflight.AllowDowngrade -WarningVariable installWarnings
+            $results.Add($result)
+            foreach ($warning in $installWarnings) {
+                $warnings.Add($warning)
+            }
+
+            $step = 'step 3 (tree-sitter-cli)'
+            $results.Add((Install-TreeSitterCli -WinGetId $manifest.TreeSitterCli.WinGetId -Version $manifest.TreeSitterCli.Version))
+        }
+        catch {
+            $run.ExitCode = 1
+            $lines.Add("Failed in ${step}: $($_.Exception.Message)")
+            Write-BootstrapLog -Path $run.LogPath -Message "Failed in ${step}: $($_.Exception.Message)" -Level Error
+            if ($kept.Count -gt 0) {
+                $keptText = "Shared dependencies installed in this run were kept: $($kept -join ', ')."
+                $lines.Add($keptText)
+                Write-BootstrapLog -Path $run.LogPath -Message $keptText
+            }
+            return $run
+        }
+
+        $labels = @{ Installed = 'installed'; WouldInstall = 'would install'; Unchanged = 'unchanged' }
+        $lines.Add("Release $($manifest.ReleaseVersion)")
+        foreach ($result in $results) {
+            if (-not $result) {
+                continue
+            }
+            $entry = '{0} {1}' -f $result.Name, $result.Version
+            $lines.Add(('  {0,-14} {1}' -f $labels[$result.Action], $entry))
+            Write-BootstrapLog -Path $run.LogPath -Message ('{0} {1}' -f $labels[$result.Action], $entry)
+        }
+        if (-not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' })) {
+            $lines.Add('Nothing to change.')
+        }
+        if (@($warnings | Where-Object { [string] $_ -like '*this session only*' })) {
+            $lines.Add(('Neovim was added to the PATH of this session only and may not start in new sessions; ' +
+                'repair the Neovim installation if it does not.'))
+        }
+        return $run
+    }
+    finally {
+        $run.Results = $results.ToArray()
+        if ($run.LogPath) {
+            $lines.Add("Log: $($run.LogPath)")
+        }
+        $run.Message = $lines -join "`n"
+        if ($isWhatIf -and $env:PATH -cne $savedPath) {
+            $env:PATH = $savedPath
+            Write-BootstrapMessage 'Restored the PATH of this session to what it was before this -WhatIf run.'
+        }
+    }
 }
