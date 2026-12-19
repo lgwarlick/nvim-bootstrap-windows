@@ -696,6 +696,88 @@ function Get-DependencyStatus {
     }
 }
 
+# --- Paths ----------------------------------------------------------------------------------------------------------
+# Step 4 and the step 0 path checks (ARCHITECTURE.md, "Path resolution"; ADR-023). Read-only.
+
+# What a run backs up and replaces, as one set (ROLLBACK.md, "What is backed up"; ADR-020). Root is the stdpath the
+# item is under; Relative is the part below it; BackupPath is where it goes in a backup folder.
+$script:BackupItemDefinitions = @(
+    @{ Name = 'config'; Root = 'Config'; Relative = ''; BackupPath = 'config'; IsConfiguration = $true }
+    @{ Name = 'lazy'; Root = 'Data'; Relative = 'lazy'; BackupPath = 'data\lazy'; IsConfiguration = $false }
+    @{ Name = 'mason'; Root = 'Data'; Relative = 'mason'; BackupPath = 'data\mason'; IsConfiguration = $false }
+    @{ Name = 'parser'; Root = 'Data'; Relative = 'site\parser'; BackupPath = 'data\site\parser'; IsConfiguration = $false }
+    @{ Name = 'queries'; Root = 'Data'; Relative = 'site\queries'; BackupPath = 'data\site\queries'; IsConfiguration = $false }
+)
+
+function Get-NeovimPath {
+    <#
+    .SYNOPSIS
+        Returns Neovim's configuration and data folders, and the items a run backs up (FR-30). Changes nothing.
+
+    .DESCRIPTION
+        With -UseInstalledNeovim, asks the installed Neovim for stdpath('config') and stdpath('data'), with --clean so
+        a broken existing configuration cannot interfere. Otherwise computes them as Neovim does on Windows
+        (ADR-023): the application name is NVIM_APPNAME or nvim; the configuration is under XDG_CONFIG_HOME, and the
+        data (name-data) under XDG_DATA_HOME, each falling back to LOCALAPPDATA.
+
+        Returns Config, Data, Source (Neovim or Environment), and BackupItems: Name, Path (live location),
+        BackupPath (relative path inside a backup folder), and IsConfiguration (configuration files are hashed).
+
+    .PARAMETER UseInstalledNeovim
+        Neovim is installed: use its own answer.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [switch] $UseInstalledNeovim
+    )
+
+    if ($UseInstalledNeovim) {
+        $result = Invoke-NeovimHeadless -TimeoutSeconds 60 -ArgumentList '--clean',
+            "+lua io.stdout:write(vim.fn.stdpath('config') .. '\n' .. vim.fn.stdpath('data'))", '+qa'
+        $lines = @($result.Output | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim().Replace('/', '\') })
+        if ($lines.Count -ne 2 -or @($lines | Where-Object { -not [System.IO.Path]::IsPathRooted($_) }).Count -gt 0) {
+            throw ("Neovim did not print two full paths for stdpath('config') and stdpath('data'). Output: " +
+                "'$(@($result.Output) -join ' / ')'")
+        }
+        $config = $lines[0]
+        $data = $lines[1]
+        $source = 'Neovim'
+    }
+    else {
+        if (-not $env:LOCALAPPDATA) {
+            throw 'Cannot work out the Neovim folders: the LOCALAPPDATA environment variable is not set.'
+        }
+        $name = if ($env:NVIM_APPNAME) { $env:NVIM_APPNAME } else { 'nvim' }
+        $configRoot = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { $env:LOCALAPPDATA }
+        $dataRoot = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { $env:LOCALAPPDATA }
+        $config = Join-Path $configRoot $name
+        $data = Join-Path $dataRoot "$name-data"
+        $source = 'Environment'
+    }
+
+    $roots = @{ Config = $config; Data = $data }
+    $items = foreach ($definition in $script:BackupItemDefinitions) {
+        $path = $roots[$definition.Root]
+        if ($definition.Relative) {
+            $path = Join-Path $path $definition.Relative
+        }
+        [pscustomobject] @{
+            Name            = $definition.Name
+            Path            = $path
+            BackupPath      = $definition.BackupPath
+            IsConfiguration = $definition.IsConfiguration
+        }
+    }
+
+    [pscustomobject] @{
+        Config      = $config
+        Data        = $data
+        Source      = $source
+        BackupItems = @($items)
+    }
+}
+
 # --- Installation ---------------------------------------------------------------------------------------------------
 # Steps 1-3 (ARCHITECTURE.md, Execution flow). Every install goes through ShouldProcess.
 
