@@ -106,6 +106,28 @@ Describe 'Invoke-NeovimBootstrap' {
             $result.Message | Should -Match 'would install +Git 2\.56\.01'
         }
 
+        It 'reports in a -WhatIf run that a downgrade would need approval, without asking (FR-12, FR-71)' {
+            $script:neovim = [version] '0.13.0'
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf }
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-NeovimDowngrade -Times 0 -Exactly
+            $result.Message | Should -Match 'would install +Neovim 0\.12\.6'
+            $result.Message | Should -BeLike '*0.13.0*needs approval*-AllowNeovimDowngrade*'
+        }
+
+        It 'adds no approval note to a -WhatIf run with -AllowNeovimDowngrade (FR-12)' {
+            $script:neovim = [version] '0.13.0'
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf -AllowNeovimDowngrade }
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-NeovimDowngrade -Times 0 -Exactly
+            $result.Message | Should -Match 'would install +Neovim 0\.12\.6'
+            $result.Message | Should -Not -BeLike '*needs approval*'
+        }
+
         It 'says so when nothing needs to change' {
             $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
 

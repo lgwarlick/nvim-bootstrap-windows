@@ -57,7 +57,7 @@ and the one-responsibility-per-function rule.
 
 | Group | Example functions | Changes system? |
 |---|---|---|
-| Preflight | `Test-IsElevated`, `Test-SupportedArchitecture`, `Test-WinGetAvailable`, `Get-ReleaseManifest` | No |
+| Preflight | `Invoke-BootstrapPreflight` (step 0), `Test-IsElevated`, `Test-SupportedArchitecture`, `Test-WinGetAvailable`, `Get-ReleaseManifest`, `Confirm-NeovimDowngrade` (the FR-12 prompt) | No |
 | Wrappers | `Invoke-WinGet`, `Invoke-NeovimHeadless` | Depends on call |
 | Detection | `Find-Executable` (ignores Store alias stubs), `Get-InstalledNeovimVersion`, `Get-DependencyStatus` | No |
 | Installation | `Install-Dependency`, `Install-Neovim`, `Install-TreeSitterCli`, `Update-SessionPath` | Yes |
@@ -155,7 +155,8 @@ anything (ADR-025).
   run stops in step 0 with exit code 3.
 - Installing an older pinned Neovim over a newer one (FR-12) has its own approval: the prompt, or
   `-AllowNeovimDowngrade` for unattended runs. `-Force` does not approve it. Without either, the run stops in step 0
-  with exit code 3.
+  with exit code 3. A `-WhatIf` run does not ask this prompt: it reports that the downgrade would need approval and
+  continues.
 - If Neovim is opened after step 0, an interactive run pauses at the FR-34 recheck and before rollback until the
   user closes it (ADR-025). This pause is not an approval: `-Force` and non-interactive sessions never pause and
   fail instead (exit 1 at the recheck, exit 2 at rollback).
@@ -177,6 +178,8 @@ anything (ADR-025).
   result, every change made, the backup path, any failure with its step, and every rollback action.
 - The log path is printed at the end of the run, especially for exit code 2, so manual recovery can start from it.
 - Logs are never deleted automatically. A `-WhatIf` run writes no log, because it must change nothing.
+- The log is created before the step 0 checks, so a run that stops in step 0, including a run without
+  administrator rights, still records why.
 - `<timestamp>` is the run's start in local time, `yyyy-MM-ddTHH-mm-ss` (the same form as backup folders in
   ROLLBACK.md). An existing log is never overwritten: if the name is already in use, the run stops with an error.
 - The file is UTF-8 without a BOM. Each line is `<yyyy-MM-dd HH:mm:ss> <LEVEL> <text>`, with the level `INFO`,
