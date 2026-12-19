@@ -1,0 +1,1 @@
+-- Editor options. Settings not set here keep Neovim's defaults (ARCHITECTURE.md, "Editor defaults").
