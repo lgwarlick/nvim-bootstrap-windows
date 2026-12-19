@@ -7,7 +7,7 @@
     PowerShellVersion = '5.1'
 
     # Only functions that bootstrap.ps1 calls are exported. Tests reach the others with InModuleScope.
-    FunctionsToExport = @()
+    FunctionsToExport = @('Invoke-NeovimBootstrap')
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()

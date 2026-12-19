@@ -11,7 +11,7 @@ AfterAll {
     Remove-Module -Name NeovimBootstrap, TestHelpers -Force -ErrorAction SilentlyContinue
 }
 
-Describe 'Invoke-NeovimBootstrap' -Tag 'NotImplemented' {
+Describe 'Invoke-NeovimBootstrap' {
     BeforeEach {
         $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
 
@@ -74,6 +74,162 @@ Describe 'Invoke-NeovimBootstrap' -Tag 'NotImplemented' {
             Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter {
                 $Command -eq 'install'
             }
+        }
+    }
+
+    Context 'summary and run log (FR-80)' {
+        It 'reports what a -WhatIf run would install and what it leaves unchanged, and writes no log (FR-71)' {
+            $script:statuses.Git = 'Missing'
+            $script:treeSitterPath = $null
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf }
+
+            $result.ExitCode | Should -Be 0
+            $result.Message | Should -Match 'would install +Git 2\.56\.1'
+            $result.Message | Should -Match 'would install +tree-sitter-cli 0\.27\.2'
+            $result.Message | Should -Match 'unchanged +Python 3\.14\.10'
+            $result.Message | Should -Match 'unchanged +Neovim 0\.12\.6'
+            $result.LogPath | Should -BeNullOrEmpty
+            Join-Path $env:LOCALAPPDATA 'nvim-bootstrap' | Should -Not -Exist
+        }
+
+        It 'shows a version it would install as the release manifest writes it, such as 26.06' {
+            Mock -ModuleName NeovimBootstrap Get-ReleaseManifest {
+                $manifest = Get-SampleReleaseManifest
+                $manifest.Dependencies[0].TestedVersion = '2.56.01'
+                $manifest
+            }
+            $script:statuses.Git = 'Missing'
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf }
+
+            $result.Message | Should -Match 'would install +Git 2\.56\.01'
+        }
+
+        It 'says so when nothing needs to change' {
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.Message | Should -BeLike '*Nothing to change*'
+        }
+
+        It 'writes a log with the release, detections, and changes, and names it in the summary' {
+            $script:statuses.Git = 'Missing'
+            Mock -ModuleName NeovimBootstrap Get-DependencyStatus {
+                $status = $script:statuses[$Dependency.Name]
+                if ($status -eq 'Missing' -and $script:gitInstalled) { $status = 'Ok' }
+                [pscustomobject] @{
+                    Name         = $Dependency.Name
+                    Status       = $status
+                    FoundVersion = [version] $script:foundVersions[$Dependency.Name]
+                }
+            }
+            Mock -ModuleName NeovimBootstrap Invoke-WinGet {
+                if ($Command -eq 'show') { return Get-FixtureOutput -Name $script:showFixture }
+                if ($Command -eq 'install') { $script:gitInstalled = $true }
+                [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 }
+            }
+            $script:gitInstalled = $false
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $result.LogPath | Should -Exist
+            Assert-TestSandbox -TestDrivePath $TestDrive -Path $result.LogPath
+            $result.Message | Should -BeLike "*$($result.LogPath)*"
+            $log = Get-Content -Path $result.LogPath -Raw
+            $log | Should -BeLike '*Release 1.0.0*'
+            $log | Should -BeLike '*Python*Ok*3.14.10*'
+            $log | Should -BeLike '*Neovim*0.12.6*'
+            $log | Should -BeLike '*installed*Git 2.56.1*'
+        }
+
+        It 'logs a step 0 failure and names the log' {
+            $script:statuses = @{ Git = 'Ok'; Python = 'BelowMinimum' }
+            $script:foundVersions.Python = '3.8.1'
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 3
+            Get-Content -Path $result.LogPath -Raw | Should -BeLike '*ERROR*Python*3.8.1*'
+        }
+
+        It 'records the Neovim version found in step 0 for rollback (FR-61)' {
+            $script:neovim = [version] '0.11.5'
+            Mock -ModuleName NeovimBootstrap Install-Neovim { }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.PreviousNeovimVersion | Should -Be ([version] '0.11.5')
+        }
+
+        It 'passes the run log to Neovim detection (#56)' {
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            Should -Invoke -ModuleName NeovimBootstrap Get-InstalledNeovimVersion -ParameterFilter {
+                $LogPath -eq $result.LogPath
+            } -Scope It
+        }
+
+        It 'repeats in the summary that Neovim may need repair when it was only added to this session (#56)' {
+            Mock -ModuleName NeovimBootstrap Get-InstalledNeovimVersion {
+                Write-Warning 'added X:\Neovim\bin to the PATH of this session only. Repair the Neovim installation.'
+                $script:neovim
+            }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap 3>$null }
+
+            $result.ExitCode | Should -Be 0
+            $result.Message | Should -BeLike '*new sessions*repair*'
+        }
+    }
+
+    Context 'session PATH in a -WhatIf run' {
+        BeforeEach {
+            $originalPath = $env:PATH
+            $script:addedFolder = Join-Path $sandbox.Root 'Neovim\bin'
+            Mock -ModuleName NeovimBootstrap Get-InstalledNeovimVersion {
+                $env:PATH = $env:PATH + ';' + $script:addedFolder
+                $script:neovim
+            }
+        }
+
+        AfterEach {
+            $env:PATH = $originalPath
+        }
+
+        It 'restores the session PATH at the end and says so' {
+            $output = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf 6>&1 }
+
+            $env:PATH | Should -Be $originalPath
+            @($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) -join ' ' |
+                Should -BeLike '*restored*PATH*'
+        }
+
+        It 'restores the session PATH when the run stops in step 0' {
+            Mock -ModuleName NeovimBootstrap Get-InstalledNeovimVersion {
+                $env:PATH = $env:PATH + ';' + $script:addedFolder
+                throw 'nvim.exe reports 0.13.0, but WinGet lists 0.12.6.'
+            }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf 6>$null }
+
+            $result.ExitCode | Should -Be 3
+            $env:PATH | Should -Be $originalPath
+        }
+
+        It 'prints nothing about PATH when it did not change' {
+            Mock -ModuleName NeovimBootstrap Get-InstalledNeovimVersion { $script:neovim }
+
+            $output = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf 6>&1 }
+
+            @($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) -join ' ' |
+                Should -Not -BeLike '*PATH*'
+        }
+
+        It 'keeps the change in a real run' {
+            InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap 6>$null } | Out-Null
+
+            @($env:PATH.Split(';')) | Should -Contain $script:addedFolder
         }
     }
 
@@ -216,5 +372,17 @@ Describe 'Invoke-NeovimBootstrap' -Tag 'NotImplemented' {
             $result.Message | Should -BeLike '*Git*'
             $result.Message | Should -Not -BeLike '*Python*'
         }
+    }
+}
+
+Describe 'Confirm-NeovimDowngrade' {
+    It 'declines without asking in a non-interactive session (FR-12)' {
+        Mock -ModuleName NeovimBootstrap Test-InteractiveSession { $false }
+
+        $answer = InModuleScope NeovimBootstrap {
+            Confirm-NeovimDowngrade -InstalledVersion '0.13.0' -PinnedVersion '0.12.6'
+        }
+
+        $answer | Should -BeFalse
     }
 }
