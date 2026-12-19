@@ -1,0 +1,1 @@
+-- Key mappings that no plugin owns (ARCHITECTURE.md, "Neovim configuration").
