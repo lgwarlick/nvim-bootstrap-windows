@@ -1193,6 +1193,72 @@ function Write-BootstrapLog {
     [System.IO.File]::AppendAllText($Path, $builder.ToString(), (New-Object System.Text.UTF8Encoding $false))
 }
 
+# --- Neovim running (FR-34) -----------------------------------------------------------------------------------------
+# Nothing is written while Neovim is open. Step 0 stops (exit 3); the recheck before the first write waits for the
+# user to close it, or fails when it cannot ask (ADR-025).
+
+function Test-NeovimRunning {
+    <#
+    .SYNOPSIS
+        Returns $true when any Neovim (nvim.exe) process is running (FR-34). Changes nothing.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    # No such process is the normal answer, not an error.
+    $processes = @(Get-Process -Name 'nvim' -ErrorAction SilentlyContinue)
+    return ($processes.Count -gt 0)
+}
+
+function Confirm-NeovimClosed {
+    <#
+    .SYNOPSIS
+        Asks the user to close Neovim and returns $true when they choose to continue, $false when they cancel. In a
+        session that cannot answer a prompt, returns $false without asking.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidShouldContinueWithoutForce', '',
+        Justification = 'ADR-025: -Force never waits for Neovim to close; Wait-NeovimClosed fails instead of asking.')]
+    [OutputType([bool])]
+    param()
+
+    if (-not (Test-InteractiveSession)) {
+        return $false
+    }
+    return $PSCmdlet.ShouldContinue(('Neovim is running. Close every Neovim window, then choose Yes to continue, ' +
+        'or No to stop.'), 'Close Neovim')
+}
+
+function Wait-NeovimClosed {
+    <#
+    .SYNOPSIS
+        The FR-34 recheck before the first write to the configuration or data folders: returns once Neovim is not
+        running, and fails if it cannot wait (ADR-025).
+
+    .DESCRIPTION
+        Neovim not running: returns at once. Running in an interactive run: asks the user to close it, checks again,
+        and repeats until it is closed. Fails when the user cancels, in a non-interactive session, or with -Force,
+        which never waits.
+
+    .PARAMETER Force
+        The run is unattended (-Force): fail instead of asking.
+    #>
+    [CmdletBinding()]
+    param(
+        [switch] $Force
+    )
+
+    while (Test-NeovimRunning) {
+        if ($Force -or -not (Test-InteractiveSession)) {
+            throw 'Neovim is running. Close every Neovim window, then run the bootstrapper again.'
+        }
+        if (-not (Confirm-NeovimClosed)) {
+            throw 'Neovim is still running, and waiting for it to close was cancelled.'
+        }
+    }
+}
+
 # --- Orchestration --------------------------------------------------------------------------------------------------
 # Steps 0-3 of the execution flow (ARCHITECTURE.md, "Execution flow" and "Exit codes"). Later phases add steps 4-8.
 
