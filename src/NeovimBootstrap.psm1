@@ -536,6 +536,53 @@ function Get-WinGetListVersion {
     throw "winget list output has no row for $WinGetId. Output: $(@($Result.Output) -join ' / ')"
 }
 
+function Add-NeovimToSessionPath {
+    <#
+    .SYNOPSIS
+        Makes nvim.exe reachable in this session when WinGet lists Neovim but PATH lacks it, and returns its path,
+        or nothing if it cannot be found.
+
+    .DESCRIPTION
+        First rebuilds the session PATH from the stored machine and user values (COMPATIBILITY.md, known issue 3).
+        If nvim.exe is still not found, and it exists in the Neovim MSI's install folder (%ProgramFiles%\Neovim\bin),
+        adds that folder to the end of this session's PATH and warns that the Neovim installation may need repair
+        for new sessions. Every action is logged.
+
+        Only this process's PATH changes; the stored machine and user values are never written. This also happens
+        in a -WhatIf run, because step 0 detection runs nvim --version through PATH and must give the same answer
+        as a real run.
+
+    .PARAMETER LogPath
+        The run log (New-BootstrapLog), or empty for a run without a log.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [string] $LogPath
+    )
+
+    Update-SessionPath -WhatIf:$false -Confirm:$false
+    $path = Find-Executable -Name 'nvim'
+    if ($path) {
+        Write-BootstrapLog -Path $LogPath -Message "nvim.exe was not on PATH; rebuilt the session PATH and found $path."
+        return $path
+    }
+
+    if (-not $env:ProgramFiles) {
+        return
+    }
+    $folder = Join-Path $env:ProgramFiles 'Neovim\bin'
+    if (-not (Test-Path -LiteralPath (Join-Path $folder 'nvim.exe') -PathType Leaf)) {
+        return
+    }
+    $env:PATH = ([string] $env:PATH).TrimEnd(';') + ';' + $folder
+    $message = ("nvim.exe was not on PATH, even after rebuilding it; added $folder to the PATH of this session " +
+        'only. Neovim may not start in new sessions; repair the Neovim installation if it does not.')
+    Write-BootstrapLog -Path $LogPath -Message $message -Level Warning
+    Write-Warning $message
+    return Find-Executable -Name 'nvim'
+}
+
 function Get-InstalledNeovimVersion {
     <#
     .SYNOPSIS
@@ -545,18 +592,28 @@ function Get-InstalledNeovimVersion {
         Neovim counts as installed only when WinGet lists the package and nvim.exe on PATH reports the same version.
         Neovim on PATH that WinGet did not install is an error (FR-13), as is any disagreement between the two.
 
+        When WinGet lists Neovim but nvim.exe is not on PATH, Add-NeovimToSessionPath tries to make it reachable in
+        this session first; the run stops only if that fails.
+
     .PARAMETER WinGetId
         The Neovim package ID from the release manifest.
+
+    .PARAMETER LogPath
+        The run log (New-BootstrapLog), or empty for a run without a log.
     #>
     [CmdletBinding()]
     [OutputType([version])]
     param(
-        [Parameter(Mandatory)] [string] $WinGetId
+        [Parameter(Mandatory)] [string] $WinGetId,
+        [string] $LogPath
     )
 
     $path = Find-Executable -Name 'nvim'
     $listed = Get-WinGetListVersion -Result (Invoke-WinGet -Command list -Id $WinGetId) -WinGetId $WinGetId
 
+    if ($listed -and -not $path) {
+        $path = Add-NeovimToSessionPath -LogPath $LogPath
+    }
     if (-not $path -and -not $listed) {
         return
     }
