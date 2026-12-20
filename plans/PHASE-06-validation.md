@@ -21,7 +21,7 @@ Test full bootstrap execution, broken configurations, failed plugin installation
 
 ## Scope
 
-### Rollback implementation (ROLLBACK.md, ADR-020)
+### Rollback implementation (ROLLBACK.md, ADR-028)
 - `Restore-ConfigurationBackup`: move the failed run's files into the backup's `failed\` folder, copy the backup back,
   verify against the manifest, set `status: restored`. Idempotent, supports `-WhatIf`, and usable directly for manual
   recovery.
@@ -86,7 +86,7 @@ Each scenario injects one failure and checks the restored state and the exit cod
 - Phase 03–05 suites still pass.
 
 ## Implementation Constraints
-- Follow ROLLBACK.md and ADR-020 exactly; any change to rollback behavior needs approval and a document update.
+- Follow ROLLBACK.md and ADR-028 exactly; any change to rollback behavior needs approval and a document update.
 - Nothing deleted: failed-run files are moved into the backup; backups and logs are never removed.
 - Failure injection lives in tests (mocks or fixtures), never as switches in production code.
 - Windows Sandbox setup is test tooling, not bootstrapper behavior. WinGet is not preinstalled in Windows Sandbox,

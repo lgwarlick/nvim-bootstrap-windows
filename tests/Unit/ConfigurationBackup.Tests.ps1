@@ -169,6 +169,35 @@ Describe 'New-ConfigurationBackup' {
             }
         }
 
+        It 'removes the empty backup folder after a verified move back, and says so (ADR-028)' {
+            Mock -ModuleName NeovimBootstrap Move-BackupDirectory {
+                if ($Source -like '*\lazy') { throw 'The folder is in use.' }
+                [System.IO.Directory]::Move($Source, $Destination)
+            }
+
+            { Invoke-Backup } | Should -Throw '*empty backup folder was removed*'
+
+            $backup | Should -Not -Exist
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+            }
+        }
+
+        It 'keeps the backup folder when it holds anything besides the manifest (ADR-028)' {
+            Mock -ModuleName NeovimBootstrap Move-BackupDirectory {
+                if ($Source -like '*\lazy') {
+                    [System.IO.File]::WriteAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $Destination)) 'note.txt'), 'kept')
+                    throw 'The folder is in use.'
+                }
+                [System.IO.Directory]::Move($Source, $Destination)
+            }
+
+            { Invoke-Backup } | Should -Throw '*kept*'
+
+            Join-Path $backup 'note.txt' | Should -Exist
+            Join-Path $backup 'manifest.json' | Should -Exist
+        }
+
         It 'moves everything back when verification fails' {
             Mock -ModuleName NeovimBootstrap Test-ConfigurationBackup {
                 [pscustomobject] @{ Verified = $false; Problems = @('config: init.lua is missing.') }
@@ -193,6 +222,7 @@ Describe 'New-ConfigurationBackup' {
 
             $failure.Exception.Data['MoveBackFailed'] | Should -BeTrue
             $failure.Exception.Message | Should -BeLike "*$backup*"
+            $backup | Should -Exist
             # Nothing is lost: the configuration is still in the backup.
             Get-TreeSnapshot -Path (Join-Path $backup 'config') | Should -Be $before['config']
         }

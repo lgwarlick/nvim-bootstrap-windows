@@ -699,7 +699,7 @@ function Get-DependencyStatus {
 # --- Paths ----------------------------------------------------------------------------------------------------------
 # Step 4 and the step 0 path checks (ARCHITECTURE.md, "Path resolution"; ADR-023). Read-only.
 
-# What a run backs up and replaces, as one set (ROLLBACK.md, "What is backed up"; ADR-020). Root is the stdpath the
+# What a run backs up and replaces, as one set (ROLLBACK.md, "What is backed up"; ADR-028). Root is the stdpath the
 # item is under; Relative is the part below it; BackupPath is where it goes in a backup folder.
 $script:BackupItemDefinitions = @(
     @{ Name = 'config'; Root = 'Config'; Relative = ''; BackupPath = 'config'; IsConfiguration = $true }
@@ -856,8 +856,8 @@ function Test-ConfigurationCurrent {
 }
 
 # --- Backup ---------------------------------------------------------------------------------------------------------
-# Step 5 (ROLLBACK.md, "How backup works"; ADR-020): record, move, verify; on any failure move everything back.
-# Nothing is deleted, and backups are never deleted (FR-62).
+# Step 5 (ROLLBACK.md, "How backup works"; ADR-028): record, move, verify; on any failure move everything back.
+# Nothing is deleted, and backups are never deleted (FR-62), except the empty folder of a failed backup (ADR-028).
 
 function Move-BackupDirectory {
     <#
@@ -980,6 +980,46 @@ function Test-ConfigurationBackup {
         Verified = ($problems.Count -eq 0)
         Problems = $problems.ToArray()
     }
+}
+
+function Remove-EmptyBackupFolder {
+    <#
+    .SYNOPSIS
+        Removes the folder of a failed backup after everything was moved back and verified, if it holds nothing but
+        manifest.json and empty folders (ADR-028). Returns $true when removed, $false when kept.
+
+    .DESCRIPTION
+        The only place the bootstrapper deletes anything. Removes the manifest and each empty folder one by one,
+        deepest first, never recursively: a folder that is not empty cannot be removed. Any other file, or a link
+        inside the folder, keeps the whole folder.
+
+    .PARAMETER Path
+        The backup folder this run created.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $manifestPath = Join-Path $Path 'manifest.json'
+    $entries = @(Get-ChildItem -LiteralPath $Path -Recurse -Force)
+    $files = @($entries | Where-Object { -not $_.PSIsContainer })
+    $links = @($entries | Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint })
+    if ($links.Count -gt 0 -or $files.Count -ne 1 -or $files[0].FullName -ne $manifestPath) {
+        return $false
+    }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove the empty folder of a failed backup')) {
+        return $false
+    }
+
+    [System.IO.File]::Delete($manifestPath)
+    $folders = @($entries | Where-Object { $_.PSIsContainer } | Sort-Object -Property { $_.FullName.Length } -Descending)
+    foreach ($folder in $folders) {
+        [System.IO.Directory]::Delete($folder.FullName)
+    }
+    [System.IO.Directory]::Delete($Path)
+    return $true
 }
 
 function New-ConfigurationBackup {
@@ -1110,6 +1150,18 @@ function New-ConfigurationBackup {
         }
         else {
             $message = "Backup failed: $reason Everything that was moved was moved back and verified; nothing was changed."
+            # The folder now holds only the manifest and empty folders; it is not a backup (ADR-028).
+            try {
+                if (Remove-EmptyBackupFolder -Path $backup -Confirm:$false) {
+                    $message += ' The empty backup folder was removed.'
+                }
+                else {
+                    $message += " The backup folder $backup was kept because it holds other files."
+                }
+            }
+            catch {
+                $message += " The empty backup folder $backup could not be removed: $($_.Exception.Message)"
+            }
         }
         $exception = New-Object System.InvalidOperationException $message
         $exception.Data['MoveBackFailed'] = ($failures.Count -gt 0)
@@ -1202,7 +1254,7 @@ function Install-Dependency {
         that case and a shared dependency is never upgraded or downgraded (ADR-007).
 
         Returns Name, WinGetId, Version (the tested version), and Action: Installed, Unchanged, or WouldInstall
-        (-WhatIf). The orchestrator lists installed dependencies in its summary (ADR-020).
+        (-WhatIf). The orchestrator lists installed dependencies in its summary (ADR-028).
 
     .PARAMETER Dependency
         One entry of the release manifest's Dependencies.
@@ -1731,7 +1783,7 @@ function Invoke-NeovimBootstrap {
     .DESCRIPTION
         Steps 0-3 (ARCHITECTURE.md, "Execution flow"): preflight, then shared dependencies, Neovim, and
         tree-sitter-cli. Exit codes (NFR-09): 0 success, including -WhatIf and "nothing to change"; 1 a step failed
-        (shared dependencies installed earlier in the run are kept and listed, ADR-020); 3 stopped in step 0 before
+        (shared dependencies installed earlier in the run are kept and listed, ADR-028); 3 stopped in step 0 before
         changing anything.
 
         Each run except -WhatIf writes a log (FR-80) and names it in the summary. A -WhatIf run leaves the session

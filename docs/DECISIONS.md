@@ -28,7 +28,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-017](#adr-017-powershell-7-for-the-powershell-language-server) | PowerShell 7 for the PowerShell language server | Accepted |
 | [ADR-018](#adr-018-pins-are-data-files-validated-against-documents) | Pins are data files, validated against documents | Accepted |
 | [ADR-019](#adr-019-neovim-configuration-split-into-lua-modules) | Neovim configuration split into Lua modules | Accepted |
-| [ADR-020](#adr-020-rollback-scope-and-method) | Rollback scope and method | Accepted |
+| [ADR-020](#adr-020-rollback-scope-and-method) | Rollback scope and method | Superseded by ADR-028 |
 | [ADR-021](#adr-021-windows-sandbox-for-end-to-end-tests) | Windows Sandbox for end-to-end tests | Accepted |
 | [ADR-022](#adr-022-releases-are-github-releases-from-tags-on-main) | Releases are GitHub Releases from tags on main | Accepted |
 | [ADR-023](#adr-023-neovim-paths-without-an-installed-neovim) | Neovim paths without an installed Neovim | Accepted |
@@ -36,6 +36,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-025](#adr-025-all-checks-before-any-install-wait-for-neovim-to-close) | All checks before any install; wait for Neovim to close | Accepted |
 | [ADR-026](#adr-026-github-actions-checks-pull-requests) | GitHub Actions checks pull requests | Accepted |
 | [ADR-027](#adr-027-psscriptanalyzer-for-powershell-static-analysis) | PSScriptAnalyzer for PowerShell static analysis | Accepted |
+| [ADR-028](#adr-028-rollback-scope-and-method-revised) | Rollback scope and method (revised) | Accepted |
 
 ---
 
@@ -238,7 +239,8 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 
 ## ADR-020: Rollback scope and method
 
-- **Status:** Accepted (2026-11-25). Supersedes [ADR-011](#adr-011-rollback-scope).
+- **Status:** Superseded by [ADR-028](#adr-028-rollback-scope-and-method-revised) (2026-12-20). Accepted
+  2026-11-25; superseded [ADR-011](#adr-011-rollback-scope).
 - **Context:** ADR-011 named only configuration and `nvim-data\lazy`, but a run also replaces Mason tools and
   tree-sitter parsers; restoring plugins alone would leave a mismatched set. The Neovim WinGet package is an MSI,
   which may refuse to install an older version over a newer one.
@@ -401,3 +403,30 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Consequences:** A finding fails validation and therefore the required pull request check. Moving to a newer
   version is a decision of its own, because new rules can fail existing code. Rejected: relying on the parser check
   and code review alone; SARIF upload to code scanning (#38).
+
+## ADR-028: Rollback scope and method (revised)
+
+- **Status:** Accepted (2026-12-20). Supersedes [ADR-020](#adr-020-rollback-scope-and-method). Decided in
+  issue #86.
+- **Context:** Under ADR-020 nothing is ever deleted. When a backup fails and every moved item is moved back and
+  verified (ROLLBACK.md, "How backup works", step 5), the run's new backup folder is left holding only
+  `manifest.json` (`status: created`) and empty folders. It is not a backup, yet the FR-63 check, which looks at the
+  newest backup, would take it for a run that never finished.
+- **Decision:** ADR-020 is kept in full, with one exception:
+  - Back up and restore, as one set: the configuration, `stdpath('data')\lazy`, `stdpath('data')\mason`, and
+    `stdpath('data')\site\parser` and `site\queries`. Other user data (undo, swap, shada, logs) is never touched.
+  - Back up by **moving** after approval, then verifying; restore by **copying** back so the backup stays intact.
+    Files from a failed run are moved into the backup, never deleted. Stop if a live folder is on a different
+    drive from the backup folder.
+  - Reinstall the previous Neovim version on rollback. If it cannot be installed over the newer one, uninstall the
+    newer Neovim immediately before reinstalling, but only after confirming WinGet still offers the previous
+    version. Neovim is never uninstalled in any other situation, and shared dependencies are never uninstalled.
+  - Never delete backups automatically.
+  - **Exception:** when a backup fails and every moved item was moved back and verified, the run removes the backup
+    folder it created, but only if that folder holds nothing but `manifest.json` and empty folders. It removes them
+    one by one, never recursively, in one function (`Remove-EmptyBackupFolder`), the only place in `src/` allowed to
+    delete; the validation check enforces this. If moving back failed, or the folder holds anything else, the
+    folder is kept.
+- **Consequences:** As ADR-020, and a failed backup leaves no empty folder behind, so the newest backup folder is
+  always a real backup. Rejected: a new manifest status such as "moved back" (the empty folder stays, and every
+  reader of backups must skip it); removing the folder when moving back failed (it may hold the user's only copy).
