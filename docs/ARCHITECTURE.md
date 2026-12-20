@@ -124,7 +124,7 @@ anything (ADR-025).
 | Code | Meaning |
 |---|---|
 | 0 | Success, including "nothing to change" and `-WhatIf` runs |
-| 1 | Failed; nothing was changed, or every change was rolled back successfully. Shared (Tier B) dependencies installed earlier in the run are kept (ADR-020) and listed in the summary |
+| 1 | Failed; nothing was changed, or every change was rolled back successfully. Shared (Tier B) dependencies installed earlier in the run are kept (ADR-028) and listed in the summary |
 | 2 | Failed **and** rollback failed; manual recovery needed (see ROLLBACK.md) |
 | 3 | Stopped before changing anything: unmet precondition or approval not given |
 

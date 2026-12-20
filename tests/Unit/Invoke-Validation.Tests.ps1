@@ -173,6 +173,26 @@ Describe 'Test-NoFileDeletion' {
         @(Test-NoFileDeletion -Root $root).Count | Should -Be 0
     }
 
+    It 'allows deletion only inside Remove-EmptyBackupFolder (ADR-028)' {
+        $root = New-FixtureRoot
+        $content = "function Remove-EmptyBackupFolder {`r`n    [IO.File]::Delete('a')`r`n    [IO.Directory]::Delete('b')`r`n}`r`n" +
+            "function Get-Other {`r`n    [IO.File]::Delete('c')`r`n}`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Mixed.psm1' -Content $content
+
+        $findings = @(Test-NoFileDeletion -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Line | Should -Be 6
+    }
+
+    It 'does not allow deletion in a function with a similar name' {
+        $root = New-FixtureRoot
+        $content = "function Remove-EmptyBackupFolderX {`r`n    Remove-Item 'a'`r`n}`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\Similar.psm1' -Content $content
+
+        @(Test-NoFileDeletion -Root $root).Count | Should -Be 1
+    }
+
     It 'checks only files under src' {
         $root = New-FixtureRoot
         Write-FixtureText -Root $root -RelativePath 'tests\Helper.ps1' -Content "Remove-Item 'x'`r`n"

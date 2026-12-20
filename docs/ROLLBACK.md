@@ -2,18 +2,19 @@
 
 How the bootstrapper protects the user's existing Neovim setup and restores it when a run fails.
 
-Requirements: FR-32, FR-33, FR-60, FR-61, FR-62, FR-80. Decisions: ADR-020 (scope and method), ADR-016 (location).
+Requirements: FR-32, FR-33, FR-60, FR-61, FR-62, FR-80. Decisions: ADR-028 (scope and method), ADR-016 (location).
 Where these steps sit in the run: [ARCHITECTURE.md](ARCHITECTURE.md#execution-flow).
 
 ## Guarantees
 
 1. Nothing is overwritten until it has been backed up, the backup verified, and approval given.
 2. Nothing is deleted. Replaced files are moved into a backup; files from a failed run are moved into that
-   backup's `failed\` folder, never discarded.
+   backup's `failed\` folder, never discarded. The one exception: after a failed backup is moved back and verified,
+   its folder, then holding only `manifest.json` and empty folders, is removed (ADR-028).
 3. Backups are never deleted automatically (FR-62).
 4. Neovim and shared dependencies are never uninstalled, with one exception: during rollback, if Neovim cannot be
    downgraded in place, the newer Neovim is uninstalled immediately before reinstalling the previous version
-   (ADR-020).
+   (ADR-028).
 5. Restoring is idempotent: running a restore again with the same backup produces the same result.
 
 ## What is backed up
@@ -81,7 +82,9 @@ Live locations come from Neovim's `stdpath()` (ARCHITECTURE.md, Path resolution)
 4. **Verify.** Check every file in the manifest exists in the backup with the recorded size (and hash, for
    configuration). Set `status` to `verified`.
 5. **If any step fails:** move whatever was already moved back to its live location, verify it, and stop with exit
-   code 1. Nothing is deployed.
+   code 1. Nothing is deployed. If everything was moved back and verified, remove the backup folder when it holds
+   only `manifest.json` and empty folders (ADR-028); otherwise keep it, and if moving back failed, stop with exit
+   code 2 for manual recovery.
 
 **Different drives:** if a live location is on a different drive from `%LOCALAPPDATA%` (possible when
 `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set), a move would become copy-then-delete. The bootstrapper checks this in

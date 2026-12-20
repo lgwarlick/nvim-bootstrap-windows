@@ -383,7 +383,7 @@ Describe 'Invoke-NeovimBootstrap' {
             Should -Invoke -ModuleName NeovimBootstrap Install-Neovim -Times 0 -Exactly
         }
 
-        It 'exits 1 and names the dependencies it kept when a later step fails (ADR-020)' {
+        It 'exits 1 and names the dependencies it kept when a later step fails (ADR-028)' {
             $script:statuses.Git = 'Missing'
             $script:neovim = $null
             Mock -ModuleName NeovimBootstrap Install-Neovim { throw 'winget install failed.' }

@@ -67,7 +67,7 @@ The approval result is kept in run state for step 5.
 
 ### Validation
 - New check (NFR-04, FR-62): no file-deleting commands (`Remove-Item`, `rmdir`, `del`, `[IO.File]::Delete`,
-  `[IO.Directory]::Delete`, and their aliases) in `src/`.
+  `[IO.Directory]::Delete`, and their aliases) in `src/`, except inside `Remove-EmptyBackupFolder` (ADR-028).
 
 ## Out of Scope
 - Plugin, Mason, and parser installation; lazy.nvim; editor options and key mapping content (Phase 05).
@@ -94,10 +94,12 @@ The approval result is kept in run state for step 5.
   configuration starts headless with no errors.
 - Compatibility suite (real Neovim, sandboxed): for the same environment cases as the unit tests, the paths
   computed without Neovim equal Neovim's own `stdpath('config')` and `stdpath('data')` (ADR-023).
-- No test or code path deletes a file; the new validation check enforces it for `src/`.
+- No test or code path deletes a file, except the removal of an empty failed backup folder (ADR-028); the new
+  validation check enforces it for `src/`.
 
 ## Implementation Constraints
-- Follow ROLLBACK.md and ADR-020 exactly: approval before moving, move (not copy) to back up, nothing deleted.
+- Follow ROLLBACK.md and ADR-028 exactly: approval before moving, move (not copy) to back up, nothing deleted
+  except an empty failed backup folder.
 - Never write Lua or other text files through `Set-Content`/`Out-File`; copy bytes (COMPATIBILITY.md, 5.1 coding
   constraints).
 - Paths only from `Get-NeovimPath` and environment values; nothing hardcoded (NFR-03).

@@ -54,7 +54,7 @@ Describe 'Install-Dependency' {
         }
     }
 
-    It 'reports <Action> (ADR-020)' -ForEach @(
+    It 'reports <Action> (ADR-028)' -ForEach @(
         @{ Before = 'Missing'; WhatIf = $false; Action = 'Installed' }
         @{ Before = 'Ok'; WhatIf = $false; Action = 'Unchanged' }
         @{ Before = 'Missing'; WhatIf = $true; Action = 'WouldInstall' }

@@ -22,7 +22,7 @@
       Release manifest         src/ReleaseManifest.psd1 has the release version and the Tier A and Tier B WinGet IDs
                                and versions in docs/COMPATIBILITY.md, and nothing else (ADR-018).
       No file deletion in src  No PowerShell file under src\ calls Remove-Item or its aliases, [IO.File]::Delete, or
-                               [IO.Directory]::Delete (NFR-04, FR-62).
+                               [IO.Directory]::Delete (NFR-04, FR-62), except inside Remove-EmptyBackupFolder (ADR-028).
 
     The folders .git and TestResults are skipped.
 
@@ -61,6 +61,8 @@ $script:ScriptAnalyzerVersion = [version] '1.25.0'
 # -contains compares without case, as PowerShell resolves command and type names.
 $script:DeletingCommands = @('Remove-Item', 'rm', 'ri', 'rd', 'rmdir', 'del', 'erase')
 $script:DeletingTypes = @('IO.File', 'System.IO.File', 'IO.Directory', 'System.IO.Directory')
+# The only functions in src\ allowed to delete: the empty folder of a failed backup (ADR-028).
+$script:DeletionAllowedFunctions = @('Remove-EmptyBackupFolder')
 
 # A drive letter, \Users\ or /Users/, then a name. A name starting with a character that marks a placeholder or a
 # variable (<name>, $env:USERNAME, %USERNAME%) is not a literal path.
@@ -254,6 +256,25 @@ function Test-HardcodedUserPath {
     }
 }
 
+function Test-DeletionAllowed {
+    <#
+    .SYNOPSIS
+        Returns $true when a syntax node is inside a function allowed to delete (ADR-028), compared by exact name.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [System.Management.Automation.Language.Ast] $Node
+    )
+
+    for ($parent = $Node.Parent; $parent; $parent = $parent.Parent) {
+        if ($parent -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+            return ($script:DeletionAllowedFunctions -contains $parent.Name)
+        }
+    }
+    return $false
+}
+
 function Test-NoFileDeletion {
     <#
     .SYNOPSIS
@@ -283,7 +304,7 @@ function Test-NoFileDeletion {
                 continue
             }
             $shortName = $name.Substring($name.LastIndexOf('\') + 1)
-            if ($script:DeletingCommands -contains $shortName) {
+            if ($script:DeletingCommands -contains $shortName -and -not (Test-DeletionAllowed -Node $command)) {
                 New-ValidationFinding -Path $path -Line $command.Extent.StartLineNumber `
                     -Message "File-deleting command '$name'; the bootstrapper never deletes files (NFR-04, FR-62)."
             }
@@ -297,7 +318,7 @@ function Test-NoFileDeletion {
                 $node.Member.Value -eq 'Delete'
             }, $true)
         foreach ($call in $calls) {
-            if ($script:DeletingTypes -contains $call.Expression.TypeName.FullName) {
+            if ($script:DeletingTypes -contains $call.Expression.TypeName.FullName -and -not (Test-DeletionAllowed -Node $call)) {
                 New-ValidationFinding -Path $path -Line $call.Extent.StartLineNumber `
                     -Message ("File-deleting call '{0}'; the bootstrapper never deletes files (NFR-04, FR-62)." -f
                         $call.Extent.Text)

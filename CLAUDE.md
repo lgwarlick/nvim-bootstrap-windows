@@ -80,7 +80,8 @@ files under `tests/` use `tests/PSScriptAnalyzerSettings.psd1`; suppress anythin
 resolve, and FR-, NFR-, and ADR- references (in Markdown, PowerShell, Lua, and YAML files) that name an ID defined in
 REQUIREMENTS.md or DECISIONS.md (build a deliberately undefined ID from parts in tests), and that
 `src/ReleaseManifest.psd1` matches the release version and Tier A and Tier B tables in COMPATIBILITY.md, and that no
-PowerShell file under `src/` deletes files (`Remove-Item` and its aliases, `[IO.File]::Delete`, `[IO.Directory]::Delete`). It exits 0 (all passed), 1
+PowerShell file under `src/` deletes files (`Remove-Item` and its aliases, `[IO.File]::Delete`, `[IO.Directory]::Delete`) outside
+`Remove-EmptyBackupFolder`, the one allowed exception (ADR-028). It exits 0 (all passed), 1
 (a check failed), or 2 (not running in Windows PowerShell 5.1, or the root folder is missing). New checks are added
 to `Get-ValidationCheck` in the script.
 

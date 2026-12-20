@@ -58,7 +58,7 @@ different drive, configuration approval, Neovim running).
 ### Steps 1–3 — Installation
 - Step 1, `Install-Dependency` (FR-21): Missing → install the tested version; Ok → no change. BelowMinimum never
   reaches this step (step 0 stops first). A failed install exits 1; dependencies already installed in this run are
-  kept and listed in the summary (ADR-020).
+  kept and listed in the summary (ADR-028).
 - Step 2, `Install-Neovim` (FR-10–FR-12): absent or older → install the pinned version; same → no change; newer →
   install the pinned version only if approved in step 0. The FR-13 stop and the downgrade approval happen in
   step 0.
