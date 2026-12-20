@@ -1,0 +1,248 @@
+#Requires -Version 5.1
+# Unit tests for the backup (ROLLBACK.md, "How backup works"; PHASE-04-configuration.md, "Step 5"; FR-32, FR-62).
+# Real files in a sandbox: a user configuration and plugin data, backed up into the sandbox's LOCALAPPDATA. No test
+# deletes a file; a "missing" file is moved aside.
+
+BeforeAll {
+    Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'TestHelpers.psm1') -Force
+    Import-ModuleUnderTest
+
+    $script:StartedAt = Get-Date -Year 2026 -Month 11 -Day 25 -Hour 14 -Minute 3 -Second 7
+
+    function Write-TestFile {
+        param([string] $Root, [string] $RelativePath, [string] $Content)
+
+        $path = Join-Path $Root $RelativePath
+        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+        [System.IO.File]::WriteAllText($path, $Content)
+    }
+
+    function Get-TreeSnapshot {
+        # Relative path, size, and hash of every file under a folder; nothing if the folder does not exist.
+        param([string] $Path)
+
+        if (-not (Test-Path -LiteralPath $Path)) { return @() }
+        $root = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\')
+        @(Get-ChildItem -LiteralPath $root -Recurse -Force -File | Sort-Object -Property FullName | ForEach-Object {
+                '{0}|{1}|{2}' -f $_.FullName.Substring($root.Length + 1), $_.Length,
+                    (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            })
+    }
+
+    function Invoke-Backup {
+        param([hashtable] $Extra = @{})
+
+        InModuleScope NeovimBootstrap -Parameters @{ Paths = $paths; At = $script:StartedAt; Extra = $Extra } {
+            param($Paths, $At, $Extra)
+            New-ConfigurationBackup -Paths $Paths -StartedAt $At -ReleaseVersion '1.0.0' -PreviousNeovimVersion '0.11.5' @Extra
+        }
+    }
+}
+
+AfterAll {
+    Remove-Module -Name NeovimBootstrap, TestHelpers -Force -ErrorAction SilentlyContinue
+}
+
+Describe 'New-ConfigurationBackup' {
+    BeforeEach {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $paths = InModuleScope NeovimBootstrap { Get-NeovimPath }
+        Assert-TestSandbox -TestDrivePath $TestDrive -Path $paths.Config, $paths.Data
+
+        # The user's setup: a configuration, plugins, and parsers. No Mason tools and no queries.
+        Write-TestFile -Root $paths.Config -RelativePath 'init.lua' -Content "-- mine`n"
+        Write-TestFile -Root $paths.Config -RelativePath 'lua\me\keys.lua' -Content "-- my keys`n"
+        Write-TestFile -Root $paths.Data -RelativePath 'lazy\plugin\init.lua' -Content 'plugin'
+        Write-TestFile -Root $paths.Data -RelativePath 'site\parser\lua.dll' -Content 'parser'
+        # Other user data is never touched (ROLLBACK.md).
+        Write-TestFile -Root $paths.Data -RelativePath 'shada\main.shada' -Content 'history'
+
+        $backupRoot = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups'
+        $backup = Join-Path $backupRoot '2026-11-25T14-03-07'
+        $before = @{}
+        foreach ($item in $paths.BackupItems) { $before[$item.Name] = Get-TreeSnapshot -Path $item.Path }
+        $shadaBefore = Get-TreeSnapshot -Path (Join-Path $paths.Data 'shada')
+    }
+
+    AfterEach {
+        Exit-TestSandbox -Sandbox $sandbox
+    }
+
+    Context 'when everything works' {
+        BeforeEach {
+            $result = Invoke-Backup
+            $manifest = Get-Content -LiteralPath (Join-Path $backup 'manifest.json') -Raw | ConvertFrom-Json
+        }
+
+        It 'moves every existing item into the backup folder for this run (FR-32)' {
+            $result.Path | Should -Be $backup
+            foreach ($item in $paths.BackupItems) {
+                $item.Path | Should -Not -Exist
+                Get-TreeSnapshot -Path (Join-Path $backup $item.BackupPath) | Should -Be $before[$item.Name]
+            }
+        }
+
+        It 'creates nothing for items that did not exist' {
+            Join-Path $backup 'data\mason' | Should -Not -Exist
+            Join-Path $backup 'data\site\queries' | Should -Not -Exist
+        }
+
+        It 'leaves other user data alone' {
+            Get-TreeSnapshot -Path (Join-Path $paths.Data 'shada') | Should -Be $shadaBefore
+        }
+
+        It 'writes the manifest fields from ROLLBACK.md and marks it verified' {
+            $manifest.schemaVersion | Should -Be 1
+            [datetimeoffset]::Parse($manifest.createdAt).DateTime | Should -Be $script:StartedAt
+            $manifest.bootstrapperRelease | Should -Be '1.0.0'
+            $manifest.previousNeovimVersion | Should -Be '0.11.5'
+            $manifest.status | Should -Be 'verified'
+            $result.Status | Should -Be 'verified'
+        }
+
+        It 'records every item, whether it existed, and its original path' {
+            @($manifest.items | ForEach-Object { $_.name }) | Should -Be @('config', 'lazy', 'mason', 'parser', 'queries')
+            @($manifest.items | ForEach-Object { $_.existed }) | Should -Be @($true, $true, $false, $true, $false)
+            @($manifest.items | ForEach-Object { $_.originalPath }) | Should -Be @($paths.BackupItems | ForEach-Object { $_.Path })
+        }
+
+        It 'records each file with its size, and a SHA-256 hash for configuration files only' {
+            $config = $manifest.items | Where-Object { $_.name -eq 'config' }
+            @($config.files | ForEach-Object { $_.path }) | Should -Be @('init.lua', 'lua\me\keys.lua')
+            @($config.files)[0].size | Should -Be 8
+            @($config.files)[0].sha256 | Should -Match '^[0-9A-F]{64}$'
+
+            $lazy = $manifest.items | Where-Object { $_.name -eq 'lazy' }
+            @($lazy.files)[0].path | Should -Be 'plugin\init.lua'
+            @($lazy.files)[0].PSObject.Properties.Name | Should -Not -Contain 'sha256'
+        }
+
+        It 'writes the manifest as UTF-8 without a byte order mark' {
+            $bytes = [System.IO.File]::ReadAllBytes((Join-Path $backup 'manifest.json'))
+            ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) | Should -BeFalse
+        }
+    }
+
+    It 'moves nothing and creates no folder with -WhatIf (FR-71)' {
+        $result = Invoke-Backup -Extra @{ WhatIf = $true }
+
+        $result.Status | Should -Be 'WouldBackUp'
+        Join-Path $env:LOCALAPPDATA 'nvim-bootstrap' | Should -Not -Exist
+        foreach ($item in $paths.BackupItems) {
+            Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+        }
+    }
+
+    It 'returns nothing and creates nothing when no item exists' {
+        foreach ($item in $paths.BackupItems | Where-Object { Test-Path -LiteralPath $_.Path }) {
+            [System.IO.Directory]::Move($item.Path, "$($item.Path)-aside")
+        }
+
+        Invoke-Backup | Should -BeNullOrEmpty
+        Join-Path $env:LOCALAPPDATA 'nvim-bootstrap' | Should -Not -Exist
+    }
+
+    It 'fails before moving anything when the backup folder already exists (FR-62)' {
+        New-Item -ItemType Directory -Path $backup | Out-Null
+        Write-TestFile -Root $backup -RelativePath 'manifest.json' -Content 'an earlier backup'
+
+        { Invoke-Backup } | Should -Throw '*2026-11-25T14-03-07*'
+        Get-Content -LiteralPath (Join-Path $backup 'manifest.json') -Raw | Should -Be 'an earlier backup'
+        foreach ($item in $paths.BackupItems) {
+            Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+        }
+    }
+
+    Context 'when a step fails' {
+        It 'moves back what was already moved when a move fails, and says so' {
+            Mock -ModuleName NeovimBootstrap Move-BackupDirectory {
+                if ($Source -like '*\lazy') { throw 'The folder is in use.' }
+                [System.IO.Directory]::Move($Source, $Destination)
+            }
+
+            $failure = { Invoke-Backup } | Should -Throw -PassThru
+
+            $failure.Exception.Message | Should -BeLike '*in use*moved back*'
+            $failure.Exception.Data['MoveBackFailed'] | Should -BeFalse
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+            }
+        }
+
+        It 'moves everything back when verification fails' {
+            Mock -ModuleName NeovimBootstrap Test-ConfigurationBackup {
+                [pscustomobject] @{ Verified = $false; Problems = @('config: init.lua is missing.') }
+            }
+
+            { Invoke-Backup } | Should -Throw '*init.lua is missing*moved back*'
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+            }
+        }
+
+        It 'reports a failed move back, with the backup folder, for manual recovery' {
+            Mock -ModuleName NeovimBootstrap Test-ConfigurationBackup {
+                [pscustomobject] @{ Verified = $false; Problems = @('changed') }
+            }
+            Mock -ModuleName NeovimBootstrap Move-BackupDirectory {
+                if ($Source -like '*nvim-bootstrap\backups*config') { throw 'Access denied.' }
+                [System.IO.Directory]::Move($Source, $Destination)
+            }
+
+            $failure = { Invoke-Backup } | Should -Throw -PassThru
+
+            $failure.Exception.Data['MoveBackFailed'] | Should -BeTrue
+            $failure.Exception.Message | Should -BeLike "*$backup*"
+            # Nothing is lost: the configuration is still in the backup.
+            Get-TreeSnapshot -Path (Join-Path $backup 'config') | Should -Be $before['config']
+        }
+    }
+}
+
+Describe 'Test-ConfigurationBackup' {
+    BeforeEach {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $paths = InModuleScope NeovimBootstrap { Get-NeovimPath }
+        Write-TestFile -Root $paths.Config -RelativePath 'init.lua' -Content "-- mine`n"
+        Write-TestFile -Root $paths.Data -RelativePath 'lazy\plugin\init.lua' -Content 'plugin'
+        $backup = (Invoke-Backup).Path
+
+        function Test-Backup {
+            InModuleScope NeovimBootstrap -Parameters @{ Backup = $backup } {
+                param($Backup) Test-ConfigurationBackup -Path $Backup
+            }
+        }
+    }
+
+    AfterEach {
+        Exit-TestSandbox -Sandbox $sandbox
+    }
+
+    It 'verifies an intact backup' {
+        (Test-Backup).Verified | Should -BeTrue
+    }
+
+    It 'catches a missing file' {
+        [System.IO.File]::Move((Join-Path $backup 'data\lazy\plugin\init.lua'), (Join-Path $backup 'aside.lua'))
+
+        $result = Test-Backup
+
+        $result.Verified | Should -BeFalse
+        $result.Problems -join ' ' | Should -BeLike '*plugin\init.lua*'
+    }
+
+    It 'catches a configuration file whose content changed but not its size' {
+        [System.IO.File]::WriteAllText((Join-Path $backup 'config\init.lua'), "-- MINE`n")
+
+        $result = Test-Backup
+
+        $result.Verified | Should -BeFalse
+        $result.Problems -join ' ' | Should -BeLike '*init.lua*'
+    }
+
+    It 'catches a plugin file whose size changed' {
+        [System.IO.File]::WriteAllText((Join-Path $backup 'data\lazy\plugin\init.lua'), 'plugin, changed')
+
+        (Test-Backup).Verified | Should -BeFalse
+    }
+}
