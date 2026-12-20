@@ -63,7 +63,7 @@ and the one-responsibility-per-function rule.
 | Installation | `Install-Dependency`, `Install-Neovim`, `Install-TreeSitterCli`, `Update-SessionPath` | Yes |
 | Paths | `Get-NeovimPath` | No |
 | Backup | `New-ConfigurationBackup`, `Test-ConfigurationBackup` | Yes (creates backups only) |
-| Deployment | `Test-ConfigurationCurrent`, `Deploy-NeovimConfiguration` | Yes |
+| Deployment | `Test-ConfigurationCurrent`, `Install-NeovimConfiguration` | Yes |
 | Plugins and tools | `Invoke-PluginRestore`, `Install-MasonTools`, `Install-TreeSitterParsers` | Yes |
 | Verification | `Test-NeovimSetup` | No |
 | Rollback | `Restore-ConfigurationBackup`, `Restore-NeovimVersion` | Yes |

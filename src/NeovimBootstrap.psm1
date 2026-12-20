@@ -1175,6 +1175,62 @@ function New-ConfigurationBackup {
     return $result
 }
 
+# --- Deployment -----------------------------------------------------------------------------------------------------
+# Step 6 (PHASE-04-configuration.md, "Step 6 - Deployment").
+
+function Install-NeovimConfiguration {
+    <#
+    .SYNOPSIS
+        Copies the release configuration into the configuration folder byte for byte, then verifies it by SHA-256
+        (FR-30). Returns Path, Status (Deployed, or WouldDeploy with -WhatIf), and Files (the number copied).
+
+    .DESCRIPTION
+        The folder must be new or empty: step 5 has moved any existing configuration into a backup, so anything in it
+        is an error and nothing is written. Files are copied with [IO.File]::Copy, never re-encoded, and never
+        overwrite a file. Empty folders in the release are not copied.
+
+    .PARAMETER ConfigPath
+        The configuration folder, stdpath('config') (Get-NeovimPath).
+
+    .PARAMETER SourcePath
+        The release configuration. Default: the config folder next to this module.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $ConfigPath,
+        [string] $SourcePath = (Join-Path $PSScriptRoot 'config')
+    )
+
+    if (Test-Path -LiteralPath $ConfigPath) {
+        if (-not (Test-Path -LiteralPath $ConfigPath -PathType Container) -or
+            @(Get-ChildItem -LiteralPath $ConfigPath -Force).Count -gt 0) {
+            throw "Cannot deploy the configuration: $ConfigPath is not empty. Nothing was written."
+        }
+    }
+    $files = @(Get-FileHashList -Path $SourcePath -SizeOnly)
+    $result = [pscustomobject] @{
+        Path   = $ConfigPath
+        Status = 'WouldDeploy'
+        Files  = $files.Count
+    }
+    if (-not $PSCmdlet.ShouldProcess($ConfigPath, "Copy the release configuration ($($files.Count) files)")) {
+        return $result
+    }
+
+    $sourceRoot = [System.IO.Path]::GetFullPath($SourcePath).TrimEnd('\')
+    foreach ($file in $files) {
+        $destination = Join-Path $ConfigPath $file.RelativePath
+        [void] [System.IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+        [System.IO.File]::Copy((Join-Path $sourceRoot $file.RelativePath), $destination, $false)
+    }
+    if (-not (Test-ConfigurationCurrent -ConfigPath $ConfigPath -SourcePath $SourcePath)) {
+        throw "The deployed configuration in $ConfigPath does not match the release."
+    }
+    $result.Status = 'Deployed'
+    return $result
+}
+
 # --- Installation ---------------------------------------------------------------------------------------------------
 # Steps 1-3 (ARCHITECTURE.md, Execution flow). Every install goes through ShouldProcess.
 
