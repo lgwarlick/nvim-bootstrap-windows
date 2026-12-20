@@ -789,11 +789,15 @@ function Get-FileHashList {
 
     .PARAMETER Path
         The folder to list.
+
+    .PARAMETER SizeOnly
+        Skip the hashes (Sha256 is empty), for large folders whose files are checked by size only.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
-        [Parameter(Mandatory)] [string] $Path
+        [Parameter(Mandatory)] [string] $Path,
+        [switch] $SizeOnly
     )
 
     $root = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -802,7 +806,7 @@ function Get-FileHashList {
         [pscustomobject] @{
             RelativePath = $file.FullName.Substring($root.Length + 1)
             Size         = $file.Length
-            Sha256       = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            Sha256       = if ($SizeOnly) { $null } else { (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash }
         }
     }
     @($entries) | Sort-Object -Property RelativePath
@@ -849,6 +853,274 @@ function Test-ConfigurationCurrent {
         }
     }
     return $true
+}
+
+# --- Backup ---------------------------------------------------------------------------------------------------------
+# Step 5 (ROLLBACK.md, "How backup works"; ADR-020): record, move, verify; on any failure move everything back.
+# Nothing is deleted, and backups are never deleted (FR-62).
+
+function Move-BackupDirectory {
+    <#
+    .SYNOPSIS
+        Moves a folder, creating the destination's parent first. A move on the same drive is a rename; across drives
+        it fails rather than copying (the different-drive check in step 0 prevents that case).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Source,
+        [Parameter(Mandatory)] [string] $Destination
+    )
+
+    $parent = Split-Path -Parent $Destination
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+        [void] [System.IO.Directory]::CreateDirectory($parent)
+    }
+    [System.IO.Directory]::Move($Source, $Destination)
+}
+
+function Write-BackupManifest {
+    <#
+    .SYNOPSIS
+        Writes a backup's manifest.json as UTF-8 without a BOM.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Manifest
+    )
+
+    $json = ConvertTo-Json -InputObject $Manifest -Depth 8
+    [System.IO.File]::WriteAllText($Path, $json + "`r`n", (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Read-BackupManifest {
+    <#
+    .SYNOPSIS
+        Reads a backup's manifest.json.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $manifestPath = Join-Path $Path 'manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "The backup $Path has no manifest.json."
+    }
+    return ([System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json)
+}
+
+function Get-BackupFileProblem {
+    <#
+    .SYNOPSIS
+        Compares the files of one manifest item with a folder and returns a message for each missing or different
+        file: size for every file, and SHA-256 where the manifest has a hash.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $ItemName,
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Files
+    )
+
+    foreach ($file in $Files) {
+        $path = Join-Path $Root $file.path
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            "${ItemName}: $($file.path) is missing."
+            continue
+        }
+        if ((Get-Item -LiteralPath $path -Force).Length -ne [long] $file.size) {
+            "${ItemName}: $($file.path) has a different size."
+            continue
+        }
+        $hash = $file.PSObject.Properties['sha256']
+        if ($hash -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash.Value) {
+            "${ItemName}: $($file.path) has different content."
+        }
+    }
+}
+
+function Test-ConfigurationBackup {
+    <#
+    .SYNOPSIS
+        Checks a backup against its manifest: every recorded file is present with its size, and configuration files
+        with their SHA-256 hash (ROLLBACK.md, "How backup works", step 4). Changes nothing.
+
+    .DESCRIPTION
+        Returns Verified ($true when nothing is wrong) and Problems (one message per missing or different file).
+
+    .PARAMETER Path
+        The backup folder.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $manifest = Read-BackupManifest -Path $Path
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($item in @($manifest.items)) {
+        if (-not $item.existed) {
+            continue
+        }
+        $definition = $script:BackupItemDefinitions | Where-Object { $_.Name -eq $item.name }
+        if (-not $definition) {
+            $problems.Add("The manifest lists an unknown item '$($item.name)'.")
+            continue
+        }
+        $root = Join-Path $Path $definition.BackupPath
+        foreach ($problem in Get-BackupFileProblem -ItemName $item.name -Root $root -Files @($item.files)) {
+            $problems.Add($problem)
+        }
+    }
+    [pscustomobject] @{
+        Verified = ($problems.Count -eq 0)
+        Problems = $problems.ToArray()
+    }
+}
+
+function New-ConfigurationBackup {
+    <#
+    .SYNOPSIS
+        Backs up every existing backup item by moving it into a new backup folder, then verifies the backup
+        (ROLLBACK.md, "How backup works"; FR-32). On any failure, moves everything back and verifies it.
+
+    .DESCRIPTION
+        The folder is %LOCALAPPDATA%\nvim-bootstrap\backups\<timestamp>, named by the run's start like the run log
+        (ADR-016). It must not exist yet. The manifest is written before anything moves (status created) and set to
+        verified at the end. Approval and the different-drive check happen in step 0, before this is called.
+
+        Returns Path, Status (verified, or WouldBackUp with -WhatIf), and Items (the names moved), or nothing when no
+        backup item exists. A failure throws an error whose exception Data holds MoveBackFailed ($true when some item
+        could not be moved back, so manual recovery is needed) and BackupPath.
+
+    .PARAMETER Paths
+        The result of Get-NeovimPath.
+
+    .PARAMETER StartedAt
+        When the run started; names the backup folder.
+
+    .PARAMETER ReleaseVersion
+        The release making the backup (bootstrapperRelease).
+
+    .PARAMETER PreviousNeovimVersion
+        The Neovim version found in step 0, or empty if none was installed.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Paths,
+        [datetime] $StartedAt = (Get-Date),
+        [Parameter(Mandatory)] [string] $ReleaseVersion,
+        [AllowNull()] [AllowEmptyString()] [string] $PreviousNeovimVersion
+    )
+
+    $existing = @($Paths.BackupItems | Where-Object { Test-Path -LiteralPath $_.Path -PathType Container })
+    if ($existing.Count -eq 0) {
+        return
+    }
+    if (-not $env:LOCALAPPDATA) {
+        throw 'Cannot create the backup: the LOCALAPPDATA environment variable is not set.'
+    }
+    $backup = Join-Path $env:LOCALAPPDATA ('nvim-bootstrap\backups\' + $StartedAt.ToString('yyyy-MM-ddTHH-mm-ss'))
+    $names = @($existing | ForEach-Object { $_.Name })
+    $result = [pscustomobject] @{
+        Path   = $backup
+        Status = 'WouldBackUp'
+        Items  = $names
+    }
+    if (-not $PSCmdlet.ShouldProcess($backup, "Move $($names -join ', ') into a new backup")) {
+        return $result
+    }
+    if (Test-Path -LiteralPath $backup) {
+        throw "Cannot create the backup: $backup already exists. Backups are never overwritten; nothing was moved."
+    }
+
+    # 1. Record.
+    $items = foreach ($item in $Paths.BackupItems) {
+        $existed = Test-Path -LiteralPath $item.Path -PathType Container
+        $files = @()
+        if ($existed) {
+            $files = @(Get-FileHashList -Path $item.Path -SizeOnly:(-not $item.IsConfiguration) | ForEach-Object {
+                    $entry = [ordered] @{ path = $_.RelativePath; size = $_.Size }
+                    if ($item.IsConfiguration) {
+                        $entry.sha256 = $_.Sha256
+                    }
+                    $entry
+                })
+        }
+        [ordered] @{ name = $item.Name; originalPath = $item.Path; existed = $existed; files = $files }
+    }
+    $previous = $null
+    if ($PreviousNeovimVersion) {
+        $previous = $PreviousNeovimVersion
+    }
+    $manifest = [ordered] @{
+        schemaVersion         = 1
+        createdAt             = $StartedAt.ToString('o')
+        bootstrapperRelease   = $ReleaseVersion
+        previousNeovimVersion = $previous
+        items                 = @($items)
+        status                = 'created'
+    }
+    [void] [System.IO.Directory]::CreateDirectory($backup)
+    $manifestPath = Join-Path $backup 'manifest.json'
+    Write-BackupManifest -Path $manifestPath -Manifest $manifest
+
+    # 2. Move, then 3. verify. Any failure moves back what was moved.
+    $moved = New-Object System.Collections.Generic.List[object]
+    try {
+        foreach ($item in $existing) {
+            Move-BackupDirectory -Source $item.Path -Destination (Join-Path $backup $item.BackupPath)
+            $moved.Add($item)
+        }
+        $verification = Test-ConfigurationBackup -Path $backup
+        if (-not $verification.Verified) {
+            throw ('The backup could not be verified: ' + ($verification.Problems -join ' '))
+        }
+    }
+    catch {
+        $reason = $_.Exception.Message
+        $failures = New-Object System.Collections.Generic.List[string]
+        for ($index = $moved.Count - 1; $index -ge 0; $index--) {
+            $item = $moved[$index]
+            try {
+                Move-BackupDirectory -Source (Join-Path $backup $item.BackupPath) -Destination $item.Path
+            }
+            catch {
+                $failures.Add("$($item.Name) could not be moved back: $($_.Exception.Message)")
+            }
+        }
+        if ($failures.Count -eq 0) {
+            $recorded = Read-BackupManifest -Path $backup
+            foreach ($item in $moved) {
+                $entry = @($recorded.items) | Where-Object { $_.name -eq $item.Name }
+                foreach ($problem in Get-BackupFileProblem -ItemName $item.Name -Root $item.Path -Files @($entry.files)) {
+                    $failures.Add("after moving back, $problem")
+                }
+            }
+        }
+
+        if ($failures.Count -gt 0) {
+            $message = ("Backup failed: $reason Moving the items back also failed: $($failures -join ' ') Nothing was " +
+                "deleted; the backup is at $backup. Recover with ROLLBACK.md, Manual recovery.")
+        }
+        else {
+            $message = "Backup failed: $reason Everything that was moved was moved back and verified; nothing was changed."
+        }
+        $exception = New-Object System.InvalidOperationException $message
+        $exception.Data['MoveBackFailed'] = ($failures.Count -gt 0)
+        $exception.Data['BackupPath'] = $backup
+        throw $exception
+    }
+
+    $manifest.status = 'verified'
+    Write-BackupManifest -Path $manifestPath -Manifest $manifest
+    $result.Status = 'verified'
+    return $result
 }
 
 # --- Installation ---------------------------------------------------------------------------------------------------
