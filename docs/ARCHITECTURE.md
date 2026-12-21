@@ -201,7 +201,7 @@ Split into Lua modules (ADR-019). lazy.nvim loads every file in `lua/plugins/` a
 | `init.lua` | Loads `config.options`, `config.keymaps`, then `config.lazy` |
 | `lua/config/options.lua` | Editor options |
 | `lua/config/keymaps.lua` | Key mappings not owned by a plugin |
-| `lua/config/lazy.lua` | Clones lazy.nvim at its locked commit and starts it with the settings below |
+| `lua/config/lazy.lua` | Clones lazy.nvim at its locked commit (bootstrapper runs only) and starts it with the settings below |
 | `lua/config/pins.lua` | Mason registry tag, Mason tool versions, tree-sitter parser list (the only place they are written) |
 | `lua/plugins/lsp.lua` | nvim-lspconfig, mason.nvim, mason-lspconfig.nvim |
 | `lua/plugins/completion.lua` | blink.cmp |
@@ -224,6 +224,11 @@ one unit.
   Services bundle (ADR-017).
 - **The bootstrapper is the only installer.** Plugins, Mason tools, and parsers are installed during step 7 in
   headless Neovim. Opening the editor normally never downloads or updates anything.
+- **lazy.nvim itself is cloned only by the bootstrapper.** `lua/config/lazy.lua` clones it only when the
+  bootstrapper's headless runs set an environment variable that says so. On a normal start without lazy.nvim, it
+  skips plugin loading and shows a clear message telling the user to rerun the bootstrapper. The rest of the
+  configuration must not error when plugins are absent (for example, plugin setup calls are guarded), so the editor
+  stays usable.
 - **No Nerd Font is assumed** (nvim-web-devicons is excluded). Every plugin UI, including neo-tree icons and
   blink.cmp completion kinds, must render with standard fonts.
 
