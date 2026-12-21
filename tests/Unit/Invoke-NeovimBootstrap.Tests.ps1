@@ -47,6 +47,14 @@ Describe 'Invoke-NeovimBootstrap' {
         Mock -ModuleName NeovimBootstrap Get-InstalledNeovimVersion { $script:neovim }
         Mock -ModuleName NeovimBootstrap Confirm-NeovimDowngrade { $script:downgradeAnswer }
         Mock -ModuleName NeovimBootstrap Update-SessionPath { }
+
+        # Phase 04 step 0: the configuration folders are in the sandbox, empty unless a test adds files.
+        $script:neovimPaths = InModuleScope NeovimBootstrap { Get-NeovimPath }
+        Mock -ModuleName NeovimBootstrap Get-NeovimPath { $script:neovimPaths }
+        $script:neovimRunning = $false
+        Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $script:neovimRunning }
+        $script:replaceAnswer = $false
+        Mock -ModuleName NeovimBootstrap Confirm-ConfigurationReplace { $script:replaceAnswer }
     }
 
     AfterEach {
@@ -255,6 +263,133 @@ Describe 'Invoke-NeovimBootstrap' {
         }
     }
 
+    Context 'configuration checks in step 0 (Phase 04)' {
+        BeforeEach {
+            Mock -ModuleName NeovimBootstrap Install-Dependency { }
+            Mock -ModuleName NeovimBootstrap Install-Neovim { }
+            Mock -ModuleName NeovimBootstrap Install-TreeSitterCli { }
+            $configPath = $script:neovimPaths.Config
+            $lazyPath = Join-Path $script:neovimPaths.Data 'lazy'
+            $repoConfig = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\config'
+
+            function Add-UserFile {
+                param([string] $Folder)
+                New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $Folder 'mine.lua'), "-- mine`n")
+            }
+
+            function Assert-NothingInstalled {
+                foreach ($name in 'Install-Dependency', 'Install-Neovim', 'Install-TreeSitterCli') {
+                    Should -Invoke -ModuleName NeovimBootstrap $name -Times 0 -Exactly
+                }
+            }
+        }
+
+        It 'asks no approval and needs no backup on a fresh machine' {
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $result.BackupNeeded | Should -BeFalse
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-ConfigurationReplace -Times 0 -Exactly
+        }
+
+        It 'asks no approval when the configuration is current, even with plugin data (FR-70)' {
+            Copy-Item -Path $repoConfig -Destination $configPath -Recurse
+            Add-UserFile -Folder $lazyPath
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $result.ConfigurationCurrent | Should -BeTrue
+            $result.BackupNeeded | Should -BeFalse
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-ConfigurationReplace -Times 0 -Exactly
+        }
+
+        It 'asks for approval when <Case> exists, and records it when accepted (FR-33)' -ForEach @(
+            @{ Case = 'a configuration'; Which = 'config' }
+            @{ Case = 'only plugin data'; Which = 'lazy' }
+        ) {
+            Add-UserFile -Folder $(if ($Which -eq 'config') { $configPath } else { $lazyPath })
+            $script:replaceAnswer = $true
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $result.BackupNeeded | Should -BeTrue
+            $result.BackupApproved | Should -BeTrue
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-ConfigurationReplace -Times 1 -Exactly
+        }
+
+        It 'exits 3 before any install when the approval is declined or cannot be asked (FR-33)' {
+            Add-UserFile -Folder $configPath
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 3
+            $result.Message | Should -BeLike '*not approved*-Force*'
+            Assert-NothingInstalled
+        }
+
+        It 'approves with -Force, without a prompt (FR-33)' {
+            Add-UserFile -Folder $configPath
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 0
+            $result.BackupApproved | Should -BeTrue
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-ConfigurationReplace -Times 0 -Exactly
+        }
+
+        It 'exits 3 before asking or installing when a live folder is on another drive than the backups (ROLLBACK.md)' {
+            Add-UserFile -Folder $configPath
+            Mock -ModuleName NeovimBootstrap Test-SameVolume { $false }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 3
+            $result.Message | Should -BeLike '*drive*'
+            Assert-NothingInstalled
+        }
+
+        It 'exits 3 before any install when Neovim is running, <Case> (FR-34)' -ForEach @(
+            @{ Case = 'with a configuration to replace'; Current = $false }
+            @{ Case = 'even when nothing would change'; Current = $true }
+        ) {
+            if ($Current) { Copy-Item -Path $repoConfig -Destination $configPath -Recurse }
+            else { Add-UserFile -Folder $configPath }
+            $script:neovimRunning = $true
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 3
+            $result.Message | Should -BeLike '*Neovim is running*'
+            Assert-NothingInstalled
+        }
+
+        It 'reports in a -WhatIf run that the backup would need approval, without asking (FR-71)' {
+            Add-UserFile -Folder $configPath
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf }
+
+            $result.ExitCode | Should -Be 0
+            $result.Message | Should -BeLike '*needs approval*-Force*'
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-ConfigurationReplace -Times 0 -Exactly
+        }
+
+        It "uses the installed Neovim's paths when Neovim is installed, and computed paths when not (ADR-023)" -ForEach @(
+            @{ Installed = $true }
+            @{ Installed = $false }
+        ) {
+            if (-not $Installed) { $script:neovim = $null }
+
+            InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap } | Out-Null
+
+            Should -Invoke -ModuleName NeovimBootstrap Get-NeovimPath -Times 1 -Exactly -ParameterFilter {
+                [bool] $UseInstalledNeovim -eq $Installed
+            }
+        }
+    }
+
     Context 'with mocked installing functions' {
         BeforeEach {
             Mock -ModuleName NeovimBootstrap Install-Dependency { }
@@ -406,5 +541,25 @@ Describe 'Confirm-NeovimDowngrade' {
         }
 
         $answer | Should -BeFalse
+    }
+}
+
+Describe 'Confirm-ConfigurationReplace' {
+    It 'declines without asking in a non-interactive session (FR-33)' {
+        Mock -ModuleName NeovimBootstrap Test-InteractiveSession { $false }
+
+        InModuleScope NeovimBootstrap { Confirm-ConfigurationReplace -Path 'X:\nvim' } | Should -BeFalse
+    }
+}
+
+Describe 'Test-SameVolume' {
+    It 'returns <Expected> for <Path> and <OtherPath>' -ForEach @(
+        @{ Path = 'C:\Data\nvim'; OtherPath = 'c:\Local\nvim-bootstrap\backups'; Expected = $true }
+        @{ Path = 'D:\config\nvim'; OtherPath = 'C:\Local\nvim-bootstrap\backups'; Expected = $false }
+        @{ Path = '\\server\share\nvim'; OtherPath = 'C:\backups'; Expected = $false }
+    ) {
+        InModuleScope NeovimBootstrap -Parameters @{ P = $Path; O = $OtherPath } {
+            param($P, $O) Test-SameVolume -Path $P -OtherPath $O
+        } | Should -Be $Expected
     }
 }
