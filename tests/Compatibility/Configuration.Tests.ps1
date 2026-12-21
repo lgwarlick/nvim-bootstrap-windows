@@ -13,6 +13,9 @@ BeforeAll {
         throw 'The Compatibility suite needs Neovim (nvim.exe) on PATH.'
     }
 
+    # The sandbox has no lazy.nvim, so every start shows this message and nothing else (see Lazy.Tests.ps1).
+    $missingMessage = 'Plugins are off: lazy.nvim is missing. Run the bootstrapper again.'
+
     function Invoke-SandboxNeovim {
         param([Parameter(Mandatory)] [string[]] $ArgumentList)
 
@@ -121,7 +124,7 @@ io.stdout:write(vim.json.encode(result))
 
     It 'starts headless with no errors' {
         ([string] $start.Output) | Should -Match 'errmsg=$'
-        @($start.ErrorOutput | Where-Object { $_ }) | Should -BeNullOrEmpty
+        @($start.ErrorOutput | Where-Object { $_ }) | Should -Be $missingMessage
     }
 
     It 'uses Space as the leader key' {
@@ -171,6 +174,6 @@ io.stdout:write(vim.json.encode(result))
 
     It 'opens the sample files with no errors' {
         $settings.errmsg | Should -BeNullOrEmpty
-        @($settingsRun.ErrorOutput | Where-Object { $_ }) | Should -BeNullOrEmpty
+        @($settingsRun.ErrorOutput | Where-Object { $_ }) | Should -Be $missingMessage
     }
 }
