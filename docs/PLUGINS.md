@@ -20,7 +20,8 @@ cutting a new project release, never by updating in place. Release numbering is 
 - The bootstrapper restores the locked set (`Lazy! restore`). It never runs `Lazy update`/`sync`, and lazy.nvim's
   update checker is disabled.
 - A pin set is only "known good" after it passes the release compatibility check (headless load of the full set on
-  the target Neovim version in an isolated profile). See [plans/ROADMAP.md](../plans/ROADMAP.md).
+  the target Neovim version in an isolated profile). See
+  [COMPATIBILITY.md](COMPATIBILITY.md#release-compatibility-check).
 
 ### Pin selection policy
 
@@ -71,7 +72,7 @@ Mason installs the latest tool versions unless pinned, so both the registry and 
 
 | Mason package | Role | Language | Version | Runtime needed |
 |---|---|---|---|---|
-| `powershell-editor-services` (`powershell_es`) | LSP, formatting, PSScriptAnalyzer linting | PowerShell | `v4.7.0` | Windows PowerShell |
+| `powershell-editor-services` (`powershell_es`) | LSP, formatting, PSScriptAnalyzer linting | PowerShell | `v4.7.0` | PowerShell 7 (ADR-017) |
 | `terraform-ls` (`terraformls`) | LSP | Terraform | `v0.39.1` | — |
 | `yaml-language-server` (`yamlls`) | LSP | YAML | `2.0.0` | Node.js |
 | `prettier` | Formatter | YAML | `3.10.1` | Node.js |
@@ -117,5 +118,4 @@ the release compatibility check, not by this table.
   `main` @ `10fc361835c856ba4233ef5ea135b919bf3dce97` if it fails.
 - **conform.nvim pin:** `v9.1.0` (2025-08-21) is the newest tag but predates Neovim 0.12 by months. Confirm in the
   compatibility check.
-- **GNU tar for Mason:** Windows 11 ships bsdtar as `tar.exe`, while Mason documents GNU tar. Whether Mason accepts
-  bsdtar must be confirmed; resolution belongs in COMPATIBILITY.md.
+- **GNU tar for Mason:** tracked in [ADR-015](DECISIONS.md#adr-015-archive-tools-for-mason).
