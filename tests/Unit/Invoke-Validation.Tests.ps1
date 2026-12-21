@@ -769,6 +769,171 @@ Describe 'Test-ReleaseManifest' {
     }
 }
 
+Describe 'Test-PluginLockfile' {
+    BeforeAll {
+        $script:CommitA = 'a' * 40
+        $script:CommitB = 'b' * 40
+        $script:CommitC = 'c' * 40
+        # Line numbers in this document are asserted below.
+        $script:PluginLines = @(
+            '# Plugins'                                                                          # 1
+            ''                                                                                   # 2
+            '## Core plugins'                                                                    # 3
+            ''                                                                                   # 4
+            '| Plugin | Purpose | Pin | Commit |'                                                # 5
+            '|---|---|---|---|'                                                                  # 6
+            ('| [owner/core.nvim](https://github.com/owner/core.nvim) | Core | `v1` | `{0}` |' -f $script:CommitA)
+            ''                                                                                   # 8
+            '## Quality of life plugins'                                                         # 9
+            ''                                                                                   # 10
+            '| Plugin | Purpose | Pin | Commit |'                                                # 11
+            '|---|---|---|---|'                                                                  # 12
+            ('| [owner/extra.nvim](https://github.com/owner/extra.nvim) | Extra | `v2` | `{0}` |' -f $script:CommitB)
+            ''                                                                                   # 14
+            '## Plugin dependencies'                                                             # 15
+            ''                                                                                   # 16
+            '| Plugin | Required by | Pin | Commit |'                                            # 17
+            '|---|---|---|---|'                                                                  # 18
+            ('| [owner/library](https://github.com/owner/library) | extra.nvim | `v3` | `{0}` |' -f $script:CommitC)
+            ''                                                                                   # 20
+            'Excluded: `owner/unwanted.nvim`.'                                                   # 21
+            ''                                                                                   # 22
+            '## Upstream requirements'                                                           # 23
+            ''                                                                                   # 24
+            '| Plugin | Documented requirement |'                                                # 25
+            '|---|---|'                                                                          # 26
+            '| other.nvim | None |'                                                              # 27
+        )
+        $script:LockLines = @(
+            '{'
+            ('  "core.nvim": {{ "branch": "main", "commit": "{0}" }},' -f $script:CommitA)
+            ('  "extra.nvim": {{ "branch": "main", "commit": "{0}" }},' -f $script:CommitB)
+            ('  "library": {{ "branch": "master", "commit": "{0}" }}' -f $script:CommitC)
+            '}'
+        )
+
+        function Write-LockfileFixture {
+            param([string] $Root, [string[]] $Plugins, [string[]] $Lock)
+
+            if ($Plugins) {
+                Write-FixtureText -Root $Root -RelativePath 'docs\PLUGINS.md' -Content (($Plugins -join "`n") + "`n")
+            }
+            if ($Lock) {
+                Write-FixtureText -Root $Root -RelativePath 'src\config\lazy-lock.json' -Content (($Lock -join "`n") + "`n")
+            }
+        }
+    }
+
+    BeforeEach {
+        $root = New-FixtureRoot
+    }
+
+    It 'passes when the lockfile matches the three plugin tables' {
+        Write-LockfileFixture -Root $root -Plugins $script:PluginLines -Lock $script:LockLines
+
+        @(Test-PluginLockfile -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes when neither file exists' {
+        @(Test-PluginLockfile -Root $root).Count | Should -Be 0
+    }
+
+    It 'fails when <Plugin> is missing from the lockfile, with the PLUGINS.md line' -ForEach @(
+        @{ Plugin = 'core.nvim'; Line = 7 }
+        @{ Plugin = 'extra.nvim'; Line = 13 }
+    ) {
+        $lock = $script:LockLines | Where-Object { $_ -notlike "*`"$Plugin`"*" }
+        Write-LockfileFixture -Root $root -Plugins $script:PluginLines -Lock $lock
+
+        $findings = @(Test-PluginLockfile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\PLUGINS.md'
+        $findings[0].Line | Should -Be $Line
+        $findings[0].Message | Should -BeLike "*$Plugin*"
+    }
+
+    It 'fails when the lockfile has a plugin PLUGINS.md lacks, with the lockfile line' {
+        $plugins = $script:PluginLines | Where-Object { $_ -notlike '*owner/extra.nvim*' }
+        Write-LockfileFixture -Root $root -Plugins $plugins -Lock $script:LockLines
+
+        $findings = @(Test-PluginLockfile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\config\lazy-lock.json'
+        $findings[0].Line | Should -Be 3
+        $findings[0].Message | Should -BeLike '*extra.nvim*'
+    }
+
+    It 'fails on a different commit with the PLUGINS.md line and both commits' {
+        $other = 'd' * 40
+        $lock = $script:LockLines | ForEach-Object { $_.Replace($script:CommitC, $other) }
+        Write-LockfileFixture -Root $root -Plugins $script:PluginLines -Lock $lock
+
+        $findings = @(Test-PluginLockfile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\PLUGINS.md'
+        $findings[0].Line | Should -Be 19
+        $findings[0].Message | Should -BeLike "*library*$($script:CommitC)*$other*"
+    }
+
+    It 'fails when a PLUGINS.md row has no full commit' {
+        $plugins = $script:PluginLines | ForEach-Object { $_.Replace($script:CommitA, 'aaaaaaa') }
+        Write-LockfileFixture -Root $root -Plugins $plugins -Lock $script:LockLines
+
+        $findings = @(Test-PluginLockfile -Root $root)
+
+        @($findings | Where-Object { $_.Path -eq 'docs\PLUGINS.md' -and $_.Line -eq 7 }).Count | Should -Be 1
+    }
+
+    It 'fails on a lockfile entry without a branch, with its line' {
+        $lock = $script:LockLines | ForEach-Object { $_.Replace('"branch": "master", ', '') }
+        Write-LockfileFixture -Root $root -Plugins $script:PluginLines -Lock $lock
+
+        $findings = @(Test-PluginLockfile -Root $root)
+
+        @($findings | Where-Object { $_.Path -eq 'src\config\lazy-lock.json' -and $_.Line -eq 4 -and
+                $_.Message -like '*format*' }).Count | Should -Be 1
+    }
+
+    It 'fails when the lockfile is <Label>' -ForEach @(
+        @{ Label = 'empty'; Content = '' }
+        @{ Label = 'not valid JSON'; Content = "{`n  `"core.nvim`": {`n" }
+    ) {
+        Write-LockfileFixture -Root $root -Plugins $script:PluginLines
+        Write-FixtureText -Root $root -RelativePath 'src\config\lazy-lock.json' -Content $Content
+
+        $findings = @(Test-PluginLockfile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\config\lazy-lock.json'
+        $findings[0].Line | Should -Be 1
+        $findings[0].Message | Should -BeLike '*not valid JSON*'
+    }
+
+    It 'fails when only <Present> exists' -ForEach @(
+        @{ Present = 'PLUGINS.md'; Missing = 'src/config/lazy-lock.json' }
+        @{ Present = 'the lockfile'; Missing = 'docs/PLUGINS.md' }
+    ) {
+        if ($Present -eq 'PLUGINS.md') {
+            Write-LockfileFixture -Root $root -Plugins $script:PluginLines
+        }
+        else {
+            Write-LockfileFixture -Root $root -Lock $script:LockLines
+        }
+
+        $findings = @(Test-PluginLockfile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Message | Should -BeLike "*$Missing*not found*"
+    }
+
+    It 'is one of the checks the runner runs' {
+        @(Get-ValidationCheck | Where-Object { $_.Command -eq 'Test-PluginLockfile' }).Count | Should -Be 1
+    }
+}
+
 Describe 'Test-GitHubActionsRun' {
     BeforeEach {
         $script:savedGitHubActions = $env:GITHUB_ACTIONS
