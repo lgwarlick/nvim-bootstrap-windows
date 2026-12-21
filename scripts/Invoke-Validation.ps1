@@ -21,6 +21,8 @@
       decision IDs             is defined in docs/REQUIREMENTS.md (table rows) or docs/DECISIONS.md (headings).
       Release manifest         src/ReleaseManifest.psd1 has the release version and the Tier A and Tier B WinGet IDs
                                and versions in docs/COMPATIBILITY.md, and nothing else (ADR-018).
+      Plugin lockfile          src/config/lazy-lock.json has the plugins and commits in the plugin tables of
+                               docs/PLUGINS.md, and nothing else (FR-41, ADR-018).
       No file deletion in src  No PowerShell file under src\ calls Remove-Item or its aliases, [IO.File]::Delete, or
                                [IO.Directory]::Delete (NFR-04, FR-62), except inside Remove-EmptyBackupFolder (ADR-028).
 
@@ -648,7 +650,7 @@ function Test-DocumentId {
     }
 }
 
-function Get-CompatibilityTableRow {
+function Get-MarkdownTableRow {
     <#
     .SYNOPSIS
         Returns the rows of the first table under the level-2 heading that starts with Heading in a Markdown file.
@@ -774,7 +776,7 @@ function Test-ReleaseManifest {
 
     foreach ($tier in $tiers) {
         $matched = New-Object 'System.Collections.Generic.HashSet[string]'
-        foreach ($row in Get-CompatibilityTableRow -Path $documentFile -Heading $tier.Heading) {
+        foreach ($row in Get-MarkdownTableRow -Path $documentFile -Heading $tier.Heading) {
             $idMatch = [regex]::Match([string] $row.Cells['WinGet ID'], '`([^`]+)`')
             if (-not $idMatch.Success) {
                 continue
@@ -814,6 +816,109 @@ function Test-ReleaseManifest {
     }
 }
 
+function Test-PluginLockfile {
+    <#
+    .SYNOPSIS
+        Returns a finding for every difference between src/config/lazy-lock.json and the three plugin tables in
+        docs/PLUGINS.md (FR-41, ADR-018): a missing plugin, an extra plugin, or a different commit. Plugins are
+        matched by repository name, exactly. Each lockfile entry must be on one line with a branch and a full commit,
+        as lazy.nvim writes it. Passes when neither file exists.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $documentPath = 'docs\PLUGINS.md'
+    $lockPath = 'src\config\lazy-lock.json'
+    $documentFile = Join-Path $Root $documentPath
+    $lockFile = Join-Path $Root $lockPath
+    $hasDocument = Test-Path -LiteralPath $documentFile -PathType Leaf
+    $hasLock = Test-Path -LiteralPath $lockFile -PathType Leaf
+
+    if (-not $hasDocument -and -not $hasLock) {
+        return
+    }
+    if (-not $hasLock) {
+        New-ValidationFinding -Path $documentPath -Line 1 -Message 'src/config/lazy-lock.json not found; it mirrors this document.'
+        return
+    }
+    if (-not $hasDocument) {
+        New-ValidationFinding -Path $lockPath -Line 1 -Message 'docs/PLUGINS.md not found; this lockfile mirrors it.'
+        return
+    }
+
+    $lockJson = $null
+    try {
+        $lockText = [System.IO.File]::ReadAllText($lockFile)
+        if ($lockText.Trim() -ne '') {
+            $lockJson = ConvertFrom-Json -InputObject $lockText
+        }
+    }
+    catch {
+        $lockJson = $null
+    }
+    if ($null -eq $lockJson) {
+        New-ValidationFinding -Path $lockPath -Line 1 -Message 'The lockfile is empty or not valid JSON.'
+        return
+    }
+
+    # Read line by line, because ConvertFrom-Json gives no line numbers.
+    $locked = New-Object 'System.Collections.Generic.Dictionary[string,object]'
+    $number = 0
+    foreach ($text in [System.IO.File]::ReadAllLines($lockFile)) {
+        $number++
+        if ($text -match '^\s*[{}]?\s*$') {
+            continue
+        }
+        $entry = [regex]::Match($text,
+            '^  "(?<name>[^"]+)": \{ "branch": "[^"]+", "commit": "(?<commit>[0-9a-f]{40})" \},?$')
+        if (-not $entry.Success) {
+            New-ValidationFinding -Path $lockPath -Line $number -Message ('The line is not in the format lazy.nvim ' +
+                'writes: "<plugin>": { "branch": "<branch>", "commit": "<40-character commit>" }.')
+            continue
+        }
+        $locked[$entry.Groups['name'].Value] = [pscustomobject] @{
+            Line   = $number
+            Commit = $entry.Groups['commit'].Value
+        }
+    }
+
+    $documented = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($heading in @('Core plugins', 'Quality of life plugins', 'Plugin dependencies')) {
+        foreach ($row in Get-MarkdownTableRow -Path $documentFile -Heading $heading) {
+            $plugin = [regex]::Match([string] $row.Cells['Plugin'], '^\[[^/\]]+/([^\]]+)\]')
+            $commit = [regex]::Match([string] $row.Cells['Commit'], '^`([0-9a-f]{40})`$')
+            if ($plugin.Success) {
+                $documented.Add($plugin.Groups[1].Value) | Out-Null
+            }
+            if (-not $plugin.Success -or -not $commit.Success) {
+                New-ValidationFinding -Path $documentPath -Line $row.Line -Message ("The '$heading' row needs a " +
+                    'linked owner/name plugin and a full 40-character commit in backticks.')
+                continue
+            }
+
+            $name = $plugin.Groups[1].Value
+            $documentCommit = $commit.Groups[1].Value
+            if (-not $locked.ContainsKey($name)) {
+                New-ValidationFinding -Path $documentPath -Line $row.Line `
+                    -Message "$name is in PLUGINS.md but not in src/config/lazy-lock.json."
+            }
+            elseif ($locked[$name].Commit -cne $documentCommit) {
+                New-ValidationFinding -Path $documentPath -Line $row.Line -Message (("{0} commit: PLUGINS.md has " +
+                    "'{1}', src/config/lazy-lock.json has '{2}'.") -f $name, $documentCommit, $locked[$name].Commit)
+            }
+        }
+    }
+
+    foreach ($name in $locked.Keys) {
+        if (-not $documented.Contains($name)) {
+            New-ValidationFinding -Path $lockPath -Line $locked[$name].Line `
+                -Message "$name is in the lockfile but not in the plugin tables of docs/PLUGINS.md."
+        }
+    }
+}
+
 function Get-ValidationCheck {
     <#
     .SYNOPSIS
@@ -831,6 +936,7 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'Markdown links'; Command = 'Test-MarkdownLink' }
     [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
     [pscustomobject] @{ Name = 'Release manifest'; Command = 'Test-ReleaseManifest' }
+    [pscustomobject] @{ Name = 'Plugin lockfile'; Command = 'Test-PluginLockfile' }
     [pscustomobject] @{ Name = 'No file deletion in src'; Command = 'Test-NoFileDeletion' }
 }
 

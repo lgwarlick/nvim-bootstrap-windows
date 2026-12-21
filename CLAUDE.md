@@ -10,7 +10,7 @@ AGENTS.md is the authoritative rule set: document hierarchy, phase workflow (tes
 
 ## Project state
 
-Phase 01 (foundation) is complete and produced all governing documents. Phase 02 (test framework) is complete. Phase 03 (Neovim and dependency installation) is complete: steps 0-3 of the execution flow run through `src/bootstrap.ps1` and `Invoke-NeovimBootstrap` (preflight, Tier B dependencies, Neovim, tree-sitter-cli, run log), and the acceptance `-WhatIf` runs on the reference test device passed (#50). Phase 04 (configuration deployment and backup) is complete: steps 4-6 (paths, the FR-34 recheck, backup by move with verification, deployment) run in `Invoke-NeovimBootstrap` after the step 0 checks and configuration approval, `src/config/` holds a minimal configuration, kept at LF line endings by `.gitattributes`, and the acceptance `-WhatIf` run on the reference test device passed (#78). Steps 7-8 (Phase 05) do not exist yet. `src/config/lazy-lock.json` is still an empty placeholder (Phase 05). Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
+Phase 01 (foundation) is complete and produced all governing documents. Phase 02 (test framework) is complete. Phase 03 (Neovim and dependency installation) is complete: steps 0-3 of the execution flow run through `src/bootstrap.ps1` and `Invoke-NeovimBootstrap` (preflight, Tier B dependencies, Neovim, tree-sitter-cli, run log), and the acceptance `-WhatIf` runs on the reference test device passed (#50). Phase 04 (configuration deployment and backup) is complete: steps 4-6 (paths, the FR-34 recheck, backup by move with verification, deployment) run in `Invoke-NeovimBootstrap` after the step 0 checks and configuration approval, `src/config/` holds a minimal configuration, kept at LF line endings by `.gitattributes`, and the acceptance `-WhatIf` run on the reference test device passed (#78). Steps 7-8 (Phase 05) do not exist yet. Phases 02–06 have complete plans; the Phase 07 plan is a work in progress with open questions that must be resolved with the project owner before it begins. When an authoritative document is empty or silent, report the gap and ask — do not invent its content.
 
 Concepts that shape almost every change:
 
@@ -79,7 +79,8 @@ files under `tests/` use `tests/PSScriptAnalyzerSettings.psd1`; suppress anythin
 `Justification`), no hardcoded user-profile paths in PowerShell, Lua, and JSON files, UTF-8 without BOM for Markdown, PowerShell, and Lua files, LF line endings (no CRLF) for every file under `src/config/`, relative Markdown links (and anchors) that
 resolve, and FR-, NFR-, and ADR- references (in Markdown, PowerShell, Lua, and YAML files) that name an ID defined in
 REQUIREMENTS.md or DECISIONS.md (build a deliberately undefined ID from parts in tests), and that
-`src/ReleaseManifest.psd1` matches the release version and Tier A and Tier B tables in COMPATIBILITY.md, and that no
+`src/ReleaseManifest.psd1` matches the release version and Tier A and Tier B tables in COMPATIBILITY.md, that
+`src/config/lazy-lock.json` matches the plugin tables in PLUGINS.md, and that no
 PowerShell file under `src/` deletes files (`Remove-Item` and its aliases, `[IO.File]::Delete`, `[IO.Directory]::Delete`) outside
 `Remove-EmptyBackupFolder`, the one allowed exception (ADR-028). It exits 0 (all passed), 1
 (a check failed), or 2 (not running in Windows PowerShell 5.1, or the root folder is missing). New checks are added
