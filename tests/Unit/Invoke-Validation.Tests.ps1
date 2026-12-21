@@ -271,6 +271,64 @@ Describe 'Test-FileEncoding' {
     }
 }
 
+Describe 'Test-ConfigurationLineEnding' {
+    It 'passes configuration files with LF line endings' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\config\init.lua' -Content "-- one`n-- two`n"
+        Write-FixtureText -Root $root -RelativePath 'src\config\lua\config\options.lua' -Content "-- options`n"
+        Write-FixtureText -Root $root -RelativePath 'src\config\lazy-lock.json' -Content "{`n}`n"
+
+        @(Test-ConfigurationLineEnding -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes an empty configuration file' {
+        $root = New-FixtureRoot
+        Write-FixtureBinary -Root $root -RelativePath 'src\config\lazy-lock.json' -Bytes ([byte[]] @())
+
+        @(Test-ConfigurationLineEnding -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes when there is no src\config folder' {
+        @(Test-ConfigurationLineEnding -Root (New-FixtureRoot)).Count | Should -Be 0
+    }
+
+    It 'fails on a CRLF line ending in a <RelativePath> file and reports its first line' -ForEach @(
+        @{ RelativePath = 'src\config\init.lua' }
+        @{ RelativePath = 'src\config\lua\config\keymaps.lua' }
+        @{ RelativePath = 'src\config\lazy-lock.json' }
+        @{ RelativePath = 'src\config\notes.txt' }
+    ) {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath $RelativePath -Content "one`ntwo`r`nthree`r`n"
+
+        $findings = @(Test-ConfigurationLineEnding -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be $RelativePath
+        $findings[0].Line | Should -Be 2
+        $findings[0].Message | Should -BeLike '*CRLF*'
+    }
+
+    It 'reports each file with CRLF line endings once' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\config\init.lua' -Content "a`r`nb`r`n"
+        Write-FixtureText -Root $root -RelativePath 'src\config\lua\config\options.lua' -Content "a`r`n"
+
+        $findings = @(Test-ConfigurationLineEnding -Root $root)
+
+        $findings.Count | Should -Be 2
+        @($findings.Path | Sort-Object) | Should -Be @('src\config\init.lua', 'src\config\lua\config\options.lua')
+    }
+
+    It 'ignores CRLF line endings outside src\config' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\Module.psm1' -Content "'a'`r`n"
+        Write-FixtureText -Root $root -RelativePath 'docs\README.md' -Content "a`r`n"
+
+        @(Test-ConfigurationLineEnding -Root $root).Count | Should -Be 0
+    }
+}
+
 Describe 'Test-ScriptAnalyzer' {
     BeforeAll {
         $script:SettingsSource = Join-Path (Split-Path -Parent $PSScriptRoot) 'PSScriptAnalyzerSettings.psd1'
@@ -828,6 +886,16 @@ Describe 'Invoke-Validation' {
 
         Should -Invoke Write-ValidationLine -ParameterFilter { $Message -like 'FAIL  PowerShell 5.1 syntax*' }
         Should -Invoke Write-ValidationLine -ParameterFilter { $Message -like '*scripts\Bad.ps1:2: *' }
+    }
+
+    It 'returns 1 and reports the file when a configuration file has CRLF line endings' {
+        $root = New-FixtureRoot
+        Write-FixtureText -Root $root -RelativePath 'src\config\init.lua' -Content "-- a`r`n"
+
+        Invoke-Validation -Root $root | Should -Be 1
+
+        Should -Invoke Write-ValidationLine -ParameterFilter { $Message -eq 'FAIL  Configuration line endings' }
+        Should -Invoke Write-ValidationLine -ParameterFilter { $Message -like '*src\config\init.lua:1: *' }
     }
 
     It 'runs every check even when an earlier check fails' {
