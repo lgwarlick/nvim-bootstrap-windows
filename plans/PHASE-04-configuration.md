@@ -59,7 +59,7 @@ The approval result is kept in run state for step 5.
 - If no backup item exists (fresh machine), no approval or backup is needed.
 
 ### Step 6 — Deployment
-- `Deploy-NeovimConfiguration`: copy `src/config/` into the (now empty or new) configuration location,
+- `Install-NeovimConfiguration`: copy `src/config/` into the (now empty or new) configuration location,
   byte for byte, with no re-encoding.
 - Verify the deployed files match `src/config/` by hash.
 - In this phase, a failure after backup stops with exit 1 and prints the backup and log paths. Automatic restore
