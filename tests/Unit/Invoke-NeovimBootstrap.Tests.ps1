@@ -55,6 +55,12 @@ Describe 'Invoke-NeovimBootstrap' {
         Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $script:neovimRunning }
         $script:replaceAnswer = $false
         Mock -ModuleName NeovimBootstrap Confirm-ConfigurationReplace { $script:replaceAnswer }
+
+        # Puts the release configuration in place, so the configuration needs no change (FR-70).
+        $script:repoConfig = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\config'
+        function Copy-ReleaseConfiguration {
+            Copy-Item -Path $script:repoConfig -Destination $script:neovimPaths.Config -Recurse
+        }
     }
 
     AfterEach {
@@ -63,6 +69,8 @@ Describe 'Invoke-NeovimBootstrap' {
 
     Context 'with the real installing functions' {
         It 'exits 0 and installs nothing when nothing needs to change' {
+            Copy-ReleaseConfiguration
+
             $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
 
             $result.ExitCode | Should -Be 0
@@ -137,6 +145,8 @@ Describe 'Invoke-NeovimBootstrap' {
         }
 
         It 'says so when nothing needs to change' {
+            Copy-ReleaseConfiguration
+
             $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
 
             $result.Message | Should -BeLike '*Nothing to change*'
@@ -384,9 +394,180 @@ Describe 'Invoke-NeovimBootstrap' {
 
             InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap } | Out-Null
 
-            Should -Invoke -ModuleName NeovimBootstrap Get-NeovimPath -Times 1 -Exactly -ParameterFilter {
+            # Step 0 uses the expected source; step 4 always asks the installed Neovim.
+            Should -Invoke -ModuleName NeovimBootstrap Get-NeovimPath -Times 1 -ParameterFilter {
                 [bool] $UseInstalledNeovim -eq $Installed
             }
+            if ($Installed) {
+                Should -Invoke -ModuleName NeovimBootstrap Get-NeovimPath -Times 0 -Exactly -ParameterFilter {
+                    -not $UseInstalledNeovim
+                }
+            }
+        }
+    }
+
+    Context 'steps 4-6 (Phase 04)' {
+        BeforeEach {
+            Mock -ModuleName NeovimBootstrap Install-Dependency { }
+            Mock -ModuleName NeovimBootstrap Install-Neovim { }
+            Mock -ModuleName NeovimBootstrap Install-TreeSitterCli { }
+            Mock -ModuleName NeovimBootstrap Wait-NeovimClosed { }
+            $script:backupPath = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups\run'
+            Mock -ModuleName NeovimBootstrap New-ConfigurationBackup {
+                $status = 'verified'
+                [pscustomobject] @{ Path = $script:backupPath; Status = $status; Items = @('config') }
+            }
+            Mock -ModuleName NeovimBootstrap Install-NeovimConfiguration {
+                $status = 'Deployed'
+                [pscustomobject] @{ Path = $ConfigPath; Status = $status; Files = 3 }
+            }
+            $configPath = $script:neovimPaths.Config
+
+            function Add-UserConfiguration {
+                New-Item -ItemType Directory -Path $configPath -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $configPath 'mine.lua'), "-- mine`n")
+            }
+
+            function Assert-NoConfigurationWrite {
+                Should -Invoke -ModuleName NeovimBootstrap New-ConfigurationBackup -Times 0 -Exactly
+                Should -Invoke -ModuleName NeovimBootstrap Install-NeovimConfiguration -Times 0 -Exactly
+            }
+        }
+
+        It 'changes nothing in the configuration when it is current (FR-70)' {
+            Copy-ReleaseConfiguration
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $result.Message | Should -Match 'unchanged +configuration'
+            Assert-NoConfigurationWrite
+            Should -Invoke -ModuleName NeovimBootstrap Wait-NeovimClosed -Times 0 -Exactly
+        }
+
+        It 'deploys on a fresh machine without a backup, after the Neovim recheck (FR-30, FR-34)' {
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke -ModuleName NeovimBootstrap Wait-NeovimClosed -Times 1 -Exactly
+            Should -Invoke -ModuleName NeovimBootstrap New-ConfigurationBackup -Times 0 -Exactly
+            Should -Invoke -ModuleName NeovimBootstrap Install-NeovimConfiguration -Times 1 -Exactly -ParameterFilter {
+                $ConfigPath -eq $script:neovimPaths.Config
+            }
+            $result.Message | Should -Match 'deployed +configuration'
+            $result.Message | Should -BeLike '*no backup needed*'
+        }
+
+        It 'backs up with the approval from step 0, then deploys (FR-32)' {
+            Add-UserConfiguration
+            $script:replaceAnswer = $true
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke -ModuleName NeovimBootstrap New-ConfigurationBackup -Times 1 -Exactly -ParameterFilter {
+                $ReleaseVersion -eq '1.0.0' -and $Paths.Config -eq $script:neovimPaths.Config
+            }
+            Should -Invoke -ModuleName NeovimBootstrap Install-NeovimConfiguration -Times 1 -Exactly
+            $result.Message | Should -Match 'backed up +configuration'
+            $result.Message | Should -BeLike "*$($script:backupPath)*"
+        }
+
+        It 'names the backup folder after the run, like the log' {
+            Add-UserConfiguration
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $logName = [System.IO.Path]::GetFileNameWithoutExtension($result.LogPath)
+            Should -Invoke -ModuleName NeovimBootstrap New-ConfigurationBackup -Times 1 -Exactly -ParameterFilter {
+                $StartedAt.ToString('yyyy-MM-ddTHH-mm-ss') -eq $logName
+            }
+        }
+
+        It 'passes -Force to the Neovim recheck, so an unattended run never waits (ADR-025)' {
+            InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force } | Out-Null
+
+            Should -Invoke -ModuleName NeovimBootstrap Wait-NeovimClosed -Times 1 -Exactly -ParameterFilter { $Force }
+        }
+
+        It 'exits 1 with nothing moved when Neovim is still running at the recheck (ADR-025)' {
+            Add-UserConfiguration
+            Mock -ModuleName NeovimBootstrap Wait-NeovimClosed { throw 'Neovim is running.' }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 1
+            $result.Message | Should -BeLike '*Neovim is running*'
+            Assert-NoConfigurationWrite
+        }
+
+        It 'exits <Code> when the backup fails and moving back <Outcome>' -ForEach @(
+            @{ Outcome = 'worked'; MoveBackFailed = $false; Code = 1 }
+            @{ Outcome = 'failed'; MoveBackFailed = $true; Code = 2 }
+        ) {
+            Add-UserConfiguration
+            $script:moveBackFailed = $MoveBackFailed
+            Mock -ModuleName NeovimBootstrap New-ConfigurationBackup {
+                $exception = New-Object System.InvalidOperationException 'Backup failed: the folder is in use.'
+                $exception.Data['MoveBackFailed'] = $script:moveBackFailed
+                $exception.Data['BackupPath'] = $script:backupPath
+                throw $exception
+            }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be $Code
+            $result.Message | Should -BeLike '*Backup failed*'
+            Should -Invoke -ModuleName NeovimBootstrap Install-NeovimConfiguration -Times 0 -Exactly
+            if ($MoveBackFailed) { $result.Message | Should -BeLike "*$($script:backupPath)*ROLLBACK.md*" }
+        }
+
+        It 'exits 1 and prints the backup and log paths when deployment fails after the backup' {
+            Add-UserConfiguration
+            Mock -ModuleName NeovimBootstrap Install-NeovimConfiguration { throw 'The deployed configuration does not match.' }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 1
+            $result.Message | Should -BeLike "*does not match*$($script:backupPath)*"
+            $result.Message | Should -BeLike "*Log: $($result.LogPath)*"
+        }
+
+        It 'exits 1 when the paths Neovim reports after the install differ from the ones checked in step 0' {
+            $script:neovim = $null
+            $script:afterInstall = [pscustomobject] @{
+                Config      = Join-Path $env:LOCALAPPDATA 'elsewhere'
+                Data        = $script:neovimPaths.Data
+                Source      = 'Neovim'
+                BackupItems = $script:neovimPaths.BackupItems
+            }
+            Mock -ModuleName NeovimBootstrap Get-NeovimPath {
+                if ($UseInstalledNeovim) { $script:afterInstall } else { $script:neovimPaths }
+            }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 1
+            $result.Message | Should -BeLike '*elsewhere*'
+            Assert-NoConfigurationWrite
+        }
+
+        It 'reports the backup and deployment in a -WhatIf run without waiting or writing (FR-71)' {
+            Add-UserConfiguration
+            # What the real functions return with -WhatIf (covered in their own tests).
+            Mock -ModuleName NeovimBootstrap New-ConfigurationBackup {
+                [pscustomobject] @{ Path = $script:backupPath; Status = 'WouldBackUp'; Items = @('config') }
+            }
+            Mock -ModuleName NeovimBootstrap Install-NeovimConfiguration {
+                [pscustomobject] @{ Path = $ConfigPath; Status = 'WouldDeploy'; Files = 3 }
+            }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf -Force }
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke -ModuleName NeovimBootstrap Wait-NeovimClosed -Times 0 -Exactly
+            $result.Message | Should -Match 'would back up +configuration'
+            $result.Message | Should -Match "would deploy +configuration to $([regex]::Escape($configPath))"
         }
     }
 

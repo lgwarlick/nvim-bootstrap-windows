@@ -99,6 +99,16 @@ Describe 'Install-NeovimConfiguration' {
         $target | Should -Not -Exist
     }
 
+    It 'reports with -WhatIf even when the folder is not empty yet, because the backup would empty it' {
+        Write-TestBinary -Root $target -RelativePath 'init.lua' -Bytes ([byte[]] @(0x6D, 0x69, 0x6E, 0x65))
+        $before = Get-TreeContent -Path $target
+
+        $result = Invoke-Deploy -Extra @{ WhatIf = $true }
+
+        $result.Status | Should -Be 'WouldDeploy'
+        Get-TreeContent -Path $target | Should -Be $before
+    }
+
     It 'deploys src\config by default' {
         $result = InModuleScope NeovimBootstrap -Parameters @{ Target = $target } {
             param($Target) Install-NeovimConfiguration -ConfigPath $Target
