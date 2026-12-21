@@ -934,6 +934,171 @@ Describe 'Test-PluginLockfile' {
     }
 }
 
+Describe 'Test-PinsFile' {
+    BeforeAll {
+        # Line numbers in both files are asserted below.
+        $script:PinsDocumentLines = @(
+            '# Plugins'                                                            # 1
+            ''                                                                     # 2
+            '## Mason registry and tools'                                          # 3
+            ''                                                                     # 4
+            '- **Registry:** `github:owner/registry@2026-01-01-name`'              # 5
+            ''                                                                     # 6
+            '| Mason package | Role | Language | Version | Runtime needed |'       # 7
+            '|---|---|---|---|---|'                                                # 8
+            '| `server-one` (`one_ls`) | LSP | One | `v1.0.0` | PowerShell 7 |'    # 9
+            '| `linter` | Linter | Two | `2.0.0` | None |'                         # 10
+            ''                                                                     # 11
+            '## Tree-sitter parsers'                                               # 12
+            ''                                                                     # 13
+            'Parsers installed: `one`, `two` (required by `other`), `three`.'      # 14
+            ''                                                                     # 15
+            'Pinned by a commit (`lua/parsers.lua`).'                              # 16
+        )
+        $script:PinsLines = @(
+            '-- Pins.'                                                             # 1
+            'return {'                                                             # 2
+            "  mason_registry = 'github:owner/registry@2026-01-01-name',"          # 3
+            ''                                                                     # 4
+            '  mason_tools = {'                                                    # 5
+            "    ['server-one'] = 'v1.0.0',"                                       # 6
+            "    ['linter'] = '2.0.0',"                                            # 7
+            '  },'                                                                 # 8
+            ''                                                                     # 9
+            '  treesitter_parsers = {'                                             # 10
+            "    'one',"                                                           # 11
+            "    'two',"                                                           # 12
+            "    'three',"                                                         # 13
+            '  },'                                                                 # 14
+            '}'                                                                    # 15
+        )
+
+        function Write-PinsFixture {
+            param([string] $Root, [string[]] $Document, [string[]] $Pins)
+
+            if ($Document) {
+                Write-FixtureText -Root $Root -RelativePath 'docs\PLUGINS.md' -Content (($Document -join "`n") + "`n")
+            }
+            if ($Pins) {
+                Write-FixtureText -Root $Root -RelativePath 'src\config\lua\config\pins.lua' -Content (($Pins -join "`n") + "`n")
+            }
+        }
+    }
+
+    BeforeEach {
+        $root = New-FixtureRoot
+    }
+
+    It 'passes when pins.lua matches PLUGINS.md' {
+        Write-PinsFixture -Root $root -Document $script:PinsDocumentLines -Pins $script:PinsLines
+
+        @(Test-PinsFile -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes when neither file exists' {
+        @(Test-PinsFile -Root $root).Count | Should -Be 0
+    }
+
+    It 'fails on a different <Field> with the PLUGINS.md line and both values' -ForEach @(
+        @{ Field = 'registry'; Line = 5; Find = '2026-01-01-name'; Replace = '2026-02-02-other' }
+        @{ Field = 'tool version'; Line = 9; Find = 'v1.0.0'; Replace = 'v1.0.1' }
+    ) {
+        $pins = $script:PinsLines | ForEach-Object { $_.Replace($Find, $Replace) }
+        Write-PinsFixture -Root $root -Document $script:PinsDocumentLines -Pins $pins
+
+        $findings = @(Test-PinsFile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\PLUGINS.md'
+        $findings[0].Line | Should -Be $Line
+        $findings[0].Message | Should -BeLike "*$Find*$Replace*"
+    }
+
+    It 'fails when pins.lua lacks the <Kind> <Name>, with the PLUGINS.md line' -ForEach @(
+        @{ Kind = 'registry'; Name = 'github:owner/registry@2026-01-01-name'; Line = 5 }
+        @{ Kind = 'tool'; Name = 'linter'; Line = 10 }
+        @{ Kind = 'parser'; Name = 'two'; Line = 14 }
+    ) {
+        $pins = $script:PinsLines | Where-Object { -not $_.Contains("'$Name'") }
+        Write-PinsFixture -Root $root -Document $script:PinsDocumentLines -Pins $pins
+
+        $findings = @(Test-PinsFile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\PLUGINS.md'
+        $findings[0].Line | Should -Be $Line
+        $findings[0].Message | Should -BeLike "*$Name*"
+    }
+
+    It 'fails when pins.lua has the extra <Kind> <Name>, with its line' -ForEach @(
+        @{ Kind = 'tool'; Name = 'linter'; Line = 7; Find = '| `linter` | Linter | Two | `2.0.0` | None |' }
+        @{ Kind = 'parser'; Name = 'three'; Line = 13; Find = ', `three`' }
+    ) {
+        $document = $script:PinsDocumentLines | ForEach-Object { $_.Replace($Find, '') }
+        Write-PinsFixture -Root $root -Document $document -Pins $script:PinsLines
+
+        $findings = @(Test-PinsFile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\config\lua\config\pins.lua'
+        $findings[0].Line | Should -Be $Line
+        $findings[0].Message | Should -BeLike "*$Name*"
+    }
+
+    It 'does not count a parser named only in parentheses as installed' {
+        $pins = $script:PinsLines | ForEach-Object { $_.Replace("'three'", "'other'") }
+        Write-PinsFixture -Root $root -Document $script:PinsDocumentLines -Pins $pins
+
+        @(Test-PinsFile -Root $root | Where-Object { $_.Message -like '*other*' }).Count | Should -Be 1
+    }
+
+    It 'fails on a line it cannot read: <Text>' -ForEach @(
+        @{ Text = "    linter = '2.0.0'," }
+        @{ Text = "    ['linter'] = latest," }
+    ) {
+        $pins = @($script:PinsLines)
+        $pins[6] = $Text
+        Write-PinsFixture -Root $root -Document $script:PinsDocumentLines -Pins $pins
+
+        $findings = @(Test-PinsFile -Root $root)
+
+        @($findings | Where-Object { $_.Path -eq 'src\config\lua\config\pins.lua' -and $_.Line -eq 7 -and
+                $_.Message -like '*format*' }).Count | Should -Be 1
+    }
+
+    It 'fails when PLUGINS.md has no <Missing> line' -ForEach @(
+        @{ Missing = 'Registry'; Pattern = '- **Registry:**' }
+        @{ Missing = 'Parsers installed'; Pattern = 'Parsers installed:' }
+    ) {
+        $document = $script:PinsDocumentLines | Where-Object { -not $_.StartsWith($Pattern) }
+        Write-PinsFixture -Root $root -Document $document -Pins $script:PinsLines
+
+        @(Test-PinsFile -Root $root | Where-Object { $_.Path -eq 'docs\PLUGINS.md' -and
+                $_.Message -like "*$Missing*" }).Count | Should -Be 1
+    }
+
+    It 'fails when only <Present> exists' -ForEach @(
+        @{ Present = 'PLUGINS.md'; Missing = 'src/config/lua/config/pins.lua' }
+        @{ Present = 'pins.lua'; Missing = 'docs/PLUGINS.md' }
+    ) {
+        if ($Present -eq 'PLUGINS.md') {
+            Write-PinsFixture -Root $root -Document $script:PinsDocumentLines
+        }
+        else {
+            Write-PinsFixture -Root $root -Pins $script:PinsLines
+        }
+
+        $findings = @(Test-PinsFile -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Message | Should -BeLike "*$Missing*not found*"
+    }
+
+    It 'is one of the checks the runner runs' {
+        @(Get-ValidationCheck | Where-Object { $_.Command -eq 'Test-PinsFile' }).Count | Should -Be 1
+    }
+}
+
 Describe 'Test-GitHubActionsRun' {
     BeforeEach {
         $script:savedGitHubActions = $env:GITHUB_ACTIONS
