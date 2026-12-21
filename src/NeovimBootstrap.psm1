@@ -1703,6 +1703,46 @@ function Confirm-NeovimDowngrade {
     return $PSCmdlet.ShouldContinue($query, 'Install an older Neovim')
 }
 
+function Confirm-ConfigurationReplace {
+    <#
+    .SYNOPSIS
+        Asks whether the existing Neovim configuration and plugin data may be backed up and replaced (FR-33). Returns
+        $true only when the user agrees; in a session that cannot answer a prompt, returns $false without asking.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidShouldContinueWithoutForce', '',
+        Justification = 'FR-33: Invoke-BootstrapPreflight approves with -Force and does not call this prompt then.')]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    if (-not (Test-InteractiveSession)) {
+        return $false
+    }
+    $query = ("The existing Neovim configuration at $Path, and its plugin data, will be moved into a backup and " +
+        "replaced with this release's configuration. Continue?")
+    return $PSCmdlet.ShouldContinue($query, 'Replace the Neovim configuration')
+}
+
+function Test-SameVolume {
+    <#
+    .SYNOPSIS
+        Returns $true when two paths have the same root (drive letter or network share), so a move between them is
+        a rename rather than a copy and delete (ROLLBACK.md, "Different drives").
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $OtherPath
+    )
+
+    $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path))
+    $otherRoot = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($OtherPath))
+    return [string]::Equals($root.TrimEnd('\'), $otherRoot.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 function Invoke-BootstrapPreflight {
     <#
     .SYNOPSIS
@@ -1715,14 +1755,20 @@ function Invoke-BootstrapPreflight {
     .PARAMETER AllowNeovimDowngrade
         Approves installing the pinned Neovim over a newer one without a prompt (FR-12).
 
+    .PARAMETER Force
+        Approves backing up and replacing an existing configuration without a prompt (FR-33). Never approves a
+        Neovim downgrade.
+
     .PARAMETER Preview
-        A -WhatIf run: a downgrade that needs approval is reported in Notes instead of asked, and nothing stops.
+        A -WhatIf run: an approval that would be needed (downgrade, configuration) is reported in Notes instead of
+        asked, and nothing stops.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
         [string] $LogPath,
         [switch] $AllowNeovimDowngrade,
+        [switch] $Force,
         [switch] $Preview
     )
 
@@ -1821,6 +1867,49 @@ function Invoke-BootstrapPreflight {
         }
     }
 
+    # Configuration (Phase 04): paths, whether a backup is needed, the drive check, and approval (FR-33).
+    $paths = if ($neovim) { Get-NeovimPath -UseInstalledNeovim } else { Get-NeovimPath }
+    Write-BootstrapLog -Path $LogPath -Message "Configuration folder: $($paths.Config); data folder: $($paths.Data)"
+    $configurationCurrent = Test-ConfigurationCurrent -ConfigPath $paths.Config
+    $existing = @($paths.BackupItems | Where-Object { Test-Path -LiteralPath $_.Path -PathType Container })
+    $existingNames = @($existing | ForEach-Object { $_.Name }) -join ', '
+    Write-BootstrapLog -Path $LogPath -Message ("Configuration current: {0}; existing backup items: {1}" -f
+        $configurationCurrent, $(if ($existingNames) { $existingNames } else { 'none' }))
+    $backupNeeded = (-not $configurationCurrent) -and $existing.Count -gt 0
+    $backupApproved = $false
+    if ($backupNeeded) {
+        $backupRoot = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups'
+        $elsewhere = @($existing | Where-Object { -not (Test-SameVolume -Path $_.Path -OtherPath $backupRoot) })
+        if ($elsewhere.Count -gt 0) {
+            throw ("These folders are on a different drive from the backup folder ${backupRoot}: " +
+                "$(@($elsewhere | ForEach-Object { $_.Path }) -join ', '). Backing them up would copy and delete " +
+                'instead of moving, so nothing was changed. Put them on the same drive (check XDG_CONFIG_HOME and ' +
+                'XDG_DATA_HOME), then run the bootstrapper again.')
+        }
+        if ($Force) {
+            $backupApproved = $true
+            Write-BootstrapLog -Path $LogPath -Message "Backing up and replacing $existingNames approved by -Force."
+        }
+        elseif ($Preview) {
+            # Nothing is moved in a preview, so the approval is not asked.
+            $notes.Add(("Backing up and replacing the existing configuration ($existingNames) needs approval: " +
+                'answer the prompt in a real run, or use -Force.'))
+        }
+        elseif (Confirm-ConfigurationReplace -Path $paths.Config) {
+            $backupApproved = $true
+            Write-BootstrapLog -Path $LogPath -Message "Backing up and replacing $existingNames approved at the prompt."
+        }
+        else {
+            throw ('Replacing the existing Neovim configuration was not approved, so nothing was changed. Approve it ' +
+                'at the prompt, or run again with -Force.')
+        }
+    }
+
+    # Neovim running (FR-34): checked on every run, even when nothing would change.
+    if (Test-NeovimRunning) {
+        throw 'Neovim is running. Close every Neovim window, then run the bootstrapper again.'
+    }
+
     [pscustomobject] @{
         Manifest       = $manifest
         Dependencies   = $dependencies.ToArray()
@@ -1828,6 +1917,10 @@ function Invoke-BootstrapPreflight {
         AllowDowngrade = $allowDowngrade
         Warnings       = @($neovimWarnings)
         Notes          = $notes.ToArray()
+        Paths          = $paths
+        ConfigurationCurrent = $configurationCurrent
+        BackupNeeded   = $backupNeeded
+        BackupApproved = $backupApproved
     }
 }
 
@@ -1845,19 +1938,18 @@ function Invoke-NeovimBootstrap {
         Each run except -WhatIf writes a log (FR-80) and names it in the summary. A -WhatIf run leaves the session
         PATH as it found it, and says so if detection had changed it.
 
-        Returns ExitCode, Message, LogPath, PreviousNeovimVersion (for rollback, FR-61), and Results (what each
-        installing function did).
+        Returns ExitCode, Message, LogPath, PreviousNeovimVersion (for rollback, FR-61), Results (what each
+        installing function did), and the step 0 configuration state for steps 4-6: Paths (Get-NeovimPath),
+        ConfigurationCurrent, BackupNeeded, and BackupApproved (FR-33).
 
     .PARAMETER Force
-        Accepted now so bootstrap.ps1 can pass it on; Phase 04 uses it to approve replacing a configuration. It
-        never approves a Neovim downgrade.
+        Approves backing up and replacing an existing configuration without a prompt (FR-33). It never approves a
+        Neovim downgrade.
 
     .PARAMETER AllowNeovimDowngrade
         Approves installing the pinned Neovim over a newer one without a prompt (FR-12).
     #>
     [CmdletBinding(SupportsShouldProcess)]
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Force',
-        Justification = 'Part of the documented interface; the configuration approval that uses it arrives in Phase 04.')]
     [OutputType([pscustomobject])]
     param(
         [switch] $Force,
@@ -1872,6 +1964,10 @@ function Invoke-NeovimBootstrap {
         LogPath               = $null
         PreviousNeovimVersion = $null
         Results               = @()
+        Paths                 = $null
+        ConfigurationCurrent  = $false
+        BackupNeeded          = $false
+        BackupApproved        = $false
     }
     $lines = New-Object System.Collections.Generic.List[string]
     $results = New-Object System.Collections.Generic.List[object]
@@ -1881,7 +1977,7 @@ function Invoke-NeovimBootstrap {
         try {
             $run.LogPath = New-BootstrapLog -Confirm:$false
             $preflight = Invoke-BootstrapPreflight -LogPath $run.LogPath -AllowNeovimDowngrade:$AllowNeovimDowngrade `
-                -Preview:$isWhatIf
+                -Force:$Force -Preview:$isWhatIf
         }
         catch {
             $run.ExitCode = 3
@@ -1890,6 +1986,10 @@ function Invoke-NeovimBootstrap {
             return $run
         }
         $run.PreviousNeovimVersion = $preflight.NeovimVersion
+        $run.Paths = $preflight.Paths
+        $run.ConfigurationCurrent = $preflight.ConfigurationCurrent
+        $run.BackupNeeded = $preflight.BackupNeeded
+        $run.BackupApproved = $preflight.BackupApproved
         foreach ($warning in $preflight.Warnings) {
             $warnings.Add($warning)
         }

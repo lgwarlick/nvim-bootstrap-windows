@@ -60,7 +60,19 @@ Describe 'Invoke-NeovimBootstrap, steps 0-3 on a fresh machine' {
             if ($program -and $script:installed.Contains($program.Id)) { return "X:\fake\$Name.exe" }
         }
         Mock -ModuleName NeovimBootstrap Get-ExecutableVersion { [version] $script:programs[$Command].Version }
-        Mock -ModuleName NeovimBootstrap Invoke-NeovimHeadless { Get-FixtureOutput -Name 'nvim-version-same' }
+        $script:computedPaths = InModuleScope NeovimBootstrap { Get-NeovimPath }
+        Mock -ModuleName NeovimBootstrap Invoke-NeovimHeadless {
+            if ($ArgumentList -contains '--clean') {
+                # stdpath('config') and stdpath('data'), as Neovim answers for this environment.
+                return [pscustomobject] @{
+                    Output      = [string[]] @($script:computedPaths.Config, $script:computedPaths.Data)
+                    ErrorOutput = [string[]] @()
+                    ExitCode    = 0
+                }
+            }
+            Get-FixtureOutput -Name 'nvim-version-same'
+        }
+        Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $false }
 
         function Wait-NextSecond {
             # Each run's log is named by the second it started; a log is never overwritten.
