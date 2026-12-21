@@ -386,6 +386,37 @@ function Test-FileEncoding {
     }
 }
 
+function Test-ConfigurationLineEnding {
+    <#
+    .SYNOPSIS
+        Returns a finding for every file under src\config that has a CRLF line ending, at its first such line.
+        The configuration is compared and deployed byte for byte, so its line endings must be the same (LF) in
+        every checkout; .gitattributes fixes them.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $rootPath = (Resolve-Path -LiteralPath $Root).ProviderPath.TrimEnd('\')
+    $configPath = Join-Path $rootPath 'src\config'
+    if (-not (Test-Path -LiteralPath $configPath -PathType Container)) {
+        return
+    }
+
+    foreach ($item in Get-ChildItem -LiteralPath $configPath -Recurse -Force -File) {
+        [byte[]] $bytes = [System.IO.File]::ReadAllBytes($item.FullName)
+        for ($i = 0; $i -lt $bytes.Length - 1; $i++) {
+            if ($bytes[$i] -eq 0x0D -and $bytes[$i + 1] -eq 0x0A) {
+                New-ValidationFinding -Path $item.FullName.Substring($rootPath.Length + 1) `
+                    -Line (Get-LineNumberAtByte -Bytes $bytes -Index $i) `
+                    -Message 'CRLF line ending; files under src\config must use LF (see .gitattributes).'
+                break
+            }
+        }
+    }
+}
+
 function Get-MarkdownLine {
     <#
     .SYNOPSIS
@@ -796,6 +827,7 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'PSScriptAnalyzer'; Command = 'Test-ScriptAnalyzer' }
     [pscustomobject] @{ Name = 'No hardcoded user paths'; Command = 'Test-HardcodedUserPath' }
     [pscustomobject] @{ Name = 'UTF-8 without BOM'; Command = 'Test-FileEncoding' }
+    [pscustomobject] @{ Name = 'Configuration line endings'; Command = 'Test-ConfigurationLineEnding' }
     [pscustomobject] @{ Name = 'Markdown links'; Command = 'Test-MarkdownLink' }
     [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
     [pscustomobject] @{ Name = 'Release manifest'; Command = 'Test-ReleaseManifest' }
