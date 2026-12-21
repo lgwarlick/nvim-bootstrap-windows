@@ -213,8 +213,8 @@ Split into Lua modules (ADR-019). lazy.nvim loads every file in `lua/plugins/` a
 | `lua/plugins/editing.lua` | nvim-autopairs |
 | `lazy-lock.json` | Plugin commit pins |
 
-Every plugin in PLUGINS.md appears in exactly one `lua/plugins/` file. Deployment and backup treat `src/config/` as
-one unit.
+Every plugin in PLUGINS.md except lazy.nvim appears in exactly one `lua/plugins/` file; lazy.nvim is cloned and
+started by `lua/config/lazy.lua`. Deployment and backup treat `src/config/` as one unit.
 
 - lazy.nvim is cloned at the commit recorded in `lazy-lock.json`, then manages every other plugin.
 - lazy.nvim settings: update checker disabled, luarocks support disabled, lockfile kept in the config directory.

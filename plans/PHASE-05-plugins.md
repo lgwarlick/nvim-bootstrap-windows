@@ -29,8 +29,9 @@ Complete the configuration described in ARCHITECTURE.md (file map, settings, and
   bootstrapper; the rest of the configuration must load without errors (ARCHITECTURE.md, "Neovim configuration").
 - `lua/config/pins.lua`: Mason registry tag, Mason tool versions, and tree-sitter parser list, exactly as in
   PLUGINS.md.
-- `lua/plugins/*.lua`: one spec file per area; every plugin in PLUGINS.md appears in exactly one file, and no other
-  plugin appears. Specs must not set a branch, tag, or version that contradicts the lockfile.
+- `lua/plugins/*.lua`: one spec file per area; every plugin in PLUGINS.md except lazy.nvim appears in exactly one
+  file, and no other plugin appears. lazy.nvim is cloned and started by `lua/config/lazy.lua`. Specs must not set a
+  branch, tag, or version that contradicts the lockfile.
 - `lazy-lock.json`: the commits in PLUGINS.md.
 
 Per area:
@@ -73,7 +74,8 @@ Each runs headless Neovim through `Invoke-NeovimHeadless` with an explicit timeo
 ### Validation checks (ADR-018)
 - `lazy-lock.json` commits match PLUGINS.md.
 - `pins.lua` (registry, tool versions, parsers) matches PLUGINS.md.
-- Every PLUGINS.md plugin appears in exactly one `lua/plugins/` file, and no unlisted plugin is referenced.
+- Every PLUGINS.md plugin except lazy.nvim appears in exactly one `lua/plugins/` file, and no unlisted plugin is
+  referenced. lazy.nvim appears in no `lua/plugins/` file.
 
 ### Open items resolved in this phase (ROADMAP.md)
 Each is settled by evidence from the compatibility check:
