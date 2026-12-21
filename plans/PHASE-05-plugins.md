@@ -24,7 +24,9 @@ Complete the configuration described in ARCHITECTURE.md (file map, settings, and
   loads and per-language indentation.
 - `lua/config/lazy.lua`: clone lazy.nvim at the commit in `lazy-lock.json`, then start it with: update checker off,
   change detection off, luarocks off (known issue 5), and missing-plugin installation off so opening the editor never
-  downloads anything.
+  downloads anything. The clone runs only when the environment variable set by the bootstrapper's headless runs is
+  present. On a normal start without lazy.nvim, skip plugin loading and show a message telling the user to rerun the
+  bootstrapper; the rest of the configuration must load without errors (ARCHITECTURE.md, "Neovim configuration").
 - `lua/config/pins.lua`: Mason registry tag, Mason tool versions, and tree-sitter parser list, exactly as in
   PLUGINS.md.
 - `lua/plugins/*.lua`: one spec file per area; every plugin in PLUGINS.md appears in exactly one file, and no other
@@ -98,6 +100,8 @@ Each is settled by evidence from the compatibility check:
 - Integration (sandbox, real Neovim and network): from an empty profile, steps 4–8 produce a working setup; a second
   run makes no changes (FR-70).
 - Lua configuration: loads with no errors or deprecation warnings; no Nerd Font glyphs in configured icon strings.
+- Lua configuration, normal start without lazy.nvim (bootstrapper variable not set): downloads nothing, shows the
+  rerun message, and reports no errors.
 - Validation fixtures: each new consistency check fails on a deliberately mismatched fixture.
 - The release compatibility check passes on the reference test device.
 
