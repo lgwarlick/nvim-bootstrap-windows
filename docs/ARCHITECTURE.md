@@ -57,13 +57,14 @@ and the one-responsibility-per-function rule.
 
 | Group | Example functions | Changes system? |
 |---|---|---|
-| Preflight | `Invoke-BootstrapPreflight` (step 0), `Test-IsElevated`, `Test-SupportedArchitecture`, `Test-WinGetAvailable`, `Get-ReleaseManifest`, `Confirm-NeovimDowngrade` (the FR-12 prompt) | No |
+| Preflight | `Invoke-BootstrapPreflight` (step 0), `Test-IsElevated`, `Test-SupportedArchitecture`, `Test-WinGetAvailable`, `Get-ReleaseManifest`, `Confirm-NeovimDowngrade` (the FR-12 prompt), `Confirm-ConfigurationReplace` (the FR-33 prompt), `Test-SameVolume` (the different-drive check) | No |
 | Wrappers | `Invoke-WinGet`, `Invoke-NeovimHeadless` | Depends on call |
 | Detection | `Find-Executable` (ignores Store alias stubs), `Get-InstalledNeovimVersion`, `Get-DependencyStatus` | No |
 | Installation | `Install-Dependency`, `Install-Neovim`, `Install-TreeSitterCli`, `Update-SessionPath` | Yes |
 | Paths | `Get-NeovimPath` | No |
-| Backup | `New-ConfigurationBackup`, `Test-ConfigurationBackup` | Yes (creates backups only) |
-| Deployment | `Test-ConfigurationCurrent`, `Install-NeovimConfiguration` | Yes |
+| Neovim running | `Test-NeovimRunning` (FR-34), `Wait-NeovimClosed` (the recheck before the first write, ADR-025), `Confirm-NeovimClosed` | No |
+| Backup | `New-ConfigurationBackup`, `Test-ConfigurationBackup`, `Remove-EmptyBackupFolder` (ADR-028) | Yes (creates backups; removes only the empty folder of a failed backup) |
+| Deployment | `Test-ConfigurationCurrent`, `Get-FileHashList`, `Install-NeovimConfiguration` | Yes |
 | Plugins and tools | `Invoke-PluginRestore`, `Install-MasonTools`, `Install-TreeSitterParsers` | Yes |
 | Verification | `Test-NeovimSetup` | No |
 | Rollback | `Restore-ConfigurationBackup`, `Restore-NeovimVersion` | Yes |

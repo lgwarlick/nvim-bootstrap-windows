@@ -1186,7 +1186,8 @@ function Install-NeovimConfiguration {
 
     .DESCRIPTION
         The folder must be new or empty: step 5 has moved any existing configuration into a backup, so anything in it
-        is an error and nothing is written. Files are copied with [IO.File]::Copy, never re-encoded, and never
+        is an error and nothing is written. With -WhatIf the folder is not checked, because the backup that would empty
+        it did not happen either. Files are copied with [IO.File]::Copy, never re-encoded, and never
         overwrite a file. Empty folders in the release are not copied.
 
     .PARAMETER ConfigPath
@@ -1202,20 +1203,21 @@ function Install-NeovimConfiguration {
         [string] $SourcePath = (Join-Path $PSScriptRoot 'config')
     )
 
-    if (Test-Path -LiteralPath $ConfigPath) {
-        if (-not (Test-Path -LiteralPath $ConfigPath -PathType Container) -or
-            @(Get-ChildItem -LiteralPath $ConfigPath -Force).Count -gt 0) {
-            throw "Cannot deploy the configuration: $ConfigPath is not empty. Nothing was written."
-        }
-    }
     $files = @(Get-FileHashList -Path $SourcePath -SizeOnly)
     $result = [pscustomobject] @{
         Path   = $ConfigPath
         Status = 'WouldDeploy'
         Files  = $files.Count
     }
+    # Reported before the emptiness check: in a -WhatIf run the backup that would empty the folder did not happen.
     if (-not $PSCmdlet.ShouldProcess($ConfigPath, "Copy the release configuration ($($files.Count) files)")) {
         return $result
+    }
+    if (Test-Path -LiteralPath $ConfigPath) {
+        if (-not (Test-Path -LiteralPath $ConfigPath -PathType Container) -or
+            @(Get-ChildItem -LiteralPath $ConfigPath -Force).Count -gt 0) {
+            throw "Cannot deploy the configuration: $ConfigPath is not empty. Nothing was written."
+        }
     }
 
     $sourceRoot = [System.IO.Path]::GetFullPath($SourcePath).TrimEnd('\')
@@ -1930,10 +1932,11 @@ function Invoke-NeovimBootstrap {
         Runs the bootstrapper's steps in order and returns the exit code, the summary message, and the run state.
 
     .DESCRIPTION
-        Steps 0-3 (ARCHITECTURE.md, "Execution flow"): preflight, then shared dependencies, Neovim, and
-        tree-sitter-cli. Exit codes (NFR-09): 0 success, including -WhatIf and "nothing to change"; 1 a step failed
-        (shared dependencies installed earlier in the run are kept and listed, ADR-028); 3 stopped in step 0 before
-        changing anything.
+        Steps 0-6 (ARCHITECTURE.md, "Execution flow"): preflight; shared dependencies, Neovim, and tree-sitter-cli;
+        then the paths, the Neovim recheck, the backup approved in step 0, and deployment. Exit codes (NFR-09): 0
+        success, including -WhatIf and "nothing to change"; 1 a step failed (shared dependencies installed earlier in
+        the run are kept and listed, ADR-028; a failure after the backup prints its path for ROLLBACK.md, Manual
+        recovery); 2 a backup failed and could not be moved back; 3 stopped in step 0 before changing anything.
 
         Each run except -WhatIf writes a log (FR-80) and names it in the summary. A -WhatIf run leaves the session
         PATH as it found it, and says so if detection had changed it.
@@ -1972,10 +1975,15 @@ function Invoke-NeovimBootstrap {
     $lines = New-Object System.Collections.Generic.List[string]
     $results = New-Object System.Collections.Generic.List[object]
     $warnings = New-Object System.Collections.Generic.List[object]
+    # Summary lines for the configuration: label and text.
+    $configurationLines = New-Object System.Collections.Generic.List[object]
+    # The run log and the backup are named by the same start time.
+    $startedAt = Get-Date
+    $backupPath = $null
 
     try {
         try {
-            $run.LogPath = New-BootstrapLog -Confirm:$false
+            $run.LogPath = New-BootstrapLog -StartedAt $startedAt -Confirm:$false
             $preflight = Invoke-BootstrapPreflight -LogPath $run.LogPath -AllowNeovimDowngrade:$AllowNeovimDowngrade `
                 -Force:$Force -Preview:$isWhatIf
         }
@@ -2025,11 +2033,73 @@ function Invoke-NeovimBootstrap {
 
             $step = 'step 3 (tree-sitter-cli)'
             $results.Add((Install-TreeSitterCli -WinGetId $manifest.TreeSitterCli.WinGetId -Version $manifest.TreeSitterCli.Version))
+
+            # Step 4: the installed Neovim's own paths (ADR-023). They must be the ones checked in step 0.
+            $step = 'step 4 (paths)'
+            $paths = $preflight.Paths
+            if (-not $isWhatIf) {
+                $paths = Get-NeovimPath -UseInstalledNeovim
+                if ($paths.Config -ne $preflight.Paths.Config -or $paths.Data -ne $preflight.Paths.Data) {
+                    throw ("After the install, Neovim reports its folders as $($paths.Config) and $($paths.Data), but " +
+                        "step 0 checked $($preflight.Paths.Config) and $($preflight.Paths.Data). The configuration " +
+                        'was not changed.')
+                }
+            }
+            $run.Paths = $paths
+
+            if ($preflight.ConfigurationCurrent) {
+                $configurationLines.Add(@('unchanged', "configuration $($paths.Config)"))
+            }
+            else {
+                # Step 5: Neovim must be closed before the first write (FR-34, ADR-025), then the backup approved in
+                # step 0 (ROLLBACK.md, "How backup works").
+                $step = 'step 5 (existing configuration)'
+                if (-not $isWhatIf) {
+                    Wait-NeovimClosed -Force:$Force
+                }
+                if ($preflight.BackupNeeded) {
+                    if (-not $preflight.BackupApproved -and -not $isWhatIf) {
+                        throw 'Backing up the existing configuration was not approved in step 0.'
+                    }
+                    $backup = New-ConfigurationBackup -Paths $paths -StartedAt $startedAt `
+                        -ReleaseVersion $manifest.ReleaseVersion -PreviousNeovimVersion ([string] $preflight.NeovimVersion) `
+                        -WhatIf:$isWhatIf
+                    $label = 'would back up'
+                    if ($backup.Status -eq 'verified') {
+                        $label = 'backed up'
+                        $backupPath = $backup.Path
+                    }
+                    $configurationLines.Add(@($label,
+                            "configuration and plugin data ($($backup.Items -join ', ')) to $($backup.Path)"))
+                }
+
+                # Step 6: deploy into the now empty or new configuration folder.
+                $step = 'step 6 (deployment)'
+                $deployment = Install-NeovimConfiguration -ConfigPath $paths.Config -WhatIf:$isWhatIf
+                $label = if ($deployment.Status -eq 'Deployed') { 'deployed' } else { 'would deploy' }
+                $suffix = if ($preflight.BackupNeeded) { '' } else { ' (no backup needed)' }
+                $configurationLines.Add(@($label, "configuration to $($paths.Config)$suffix"))
+            }
         }
         catch {
             $run.ExitCode = 1
+            # A backup that failed and could not be moved back needs manual recovery (exit 2).
+            $manualRecovery = $_.Exception.Data -and $_.Exception.Data['MoveBackFailed'] -eq $true
             $lines.Add("Failed in ${step}: $($_.Exception.Message)")
             Write-BootstrapLog -Path $run.LogPath -Message "Failed in ${step}: $($_.Exception.Message)" -Level Error
+            if ($manualRecovery) {
+                $run.ExitCode = 2
+                $recoveryText = ("Manual recovery is needed: the backup is at $($_.Exception.Data['BackupPath']). " +
+                    'See ROLLBACK.md, Manual recovery.')
+                $lines.Add($recoveryText)
+                Write-BootstrapLog -Path $run.LogPath -Message $recoveryText -Level Error
+            }
+            if ($backupPath) {
+                $restoreText = ("The previous configuration and plugin data are in the backup at $backupPath. Restore " +
+                    'them as described in ROLLBACK.md, Manual recovery.')
+                $lines.Add($restoreText)
+                Write-BootstrapLog -Path $run.LogPath -Message $restoreText -Level Error
+            }
             if ($kept.Count -gt 0) {
                 $keptText = "Shared dependencies installed in this run were kept: $($kept -join ', ')."
                 $lines.Add($keptText)
@@ -2048,7 +2118,11 @@ function Invoke-NeovimBootstrap {
             $lines.Add(('  {0,-14} {1}' -f $labels[$result.Action], $entry))
             Write-BootstrapLog -Path $run.LogPath -Message ('{0} {1}' -f $labels[$result.Action], $entry)
         }
-        if (-not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' })) {
+        foreach ($configurationLine in $configurationLines) {
+            $lines.Add(('  {0,-14} {1}' -f $configurationLine[0], $configurationLine[1]))
+            Write-BootstrapLog -Path $run.LogPath -Message ('{0} {1}' -f $configurationLine[0], $configurationLine[1])
+        }
+        if ($preflight.ConfigurationCurrent -and -not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' })) {
             $lines.Add('Nothing to change.')
         }
         foreach ($note in $preflight.Notes) {
