@@ -23,6 +23,8 @@
                                and versions in docs/COMPATIBILITY.md, and nothing else (ADR-018).
       Plugin lockfile          src/config/lazy-lock.json has the plugins and commits in the plugin tables of
                                docs/PLUGINS.md, and nothing else (FR-41, ADR-018).
+      Tool and parser pins     src/config/lua/config/pins.lua has the Mason registry, Mason tool versions, and
+                               tree-sitter parsers in docs/PLUGINS.md, and nothing else (ADR-018).
       No file deletion in src  No PowerShell file under src\ calls Remove-Item or its aliases, [IO.File]::Delete, or
                                [IO.Directory]::Delete (NFR-04, FR-62), except inside Remove-EmptyBackupFolder (ADR-028).
 
@@ -919,6 +921,172 @@ function Test-PluginLockfile {
     }
 }
 
+function Read-PinsFile {
+    <#
+    .SYNOPSIS
+        Reads src/config/lua/config/pins.lua line by line, without running Lua. Returns Registry ($null or an object
+        with Value and Line), Tools and Parsers (dictionaries of such objects, keyed by name), and UnreadableLines
+        (the numbers of lines that are not in the format the file uses).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $registry = $null
+    $tools = New-Object 'System.Collections.Generic.Dictionary[string,object]'
+    $parsers = New-Object 'System.Collections.Generic.Dictionary[string,object]'
+    $unreadable = New-Object 'System.Collections.Generic.List[int]'
+    $section = ''
+    $number = 0
+
+    foreach ($text in [System.IO.File]::ReadAllLines($Path)) {
+        $number++
+        if ($text -match '^\s*(--.*)?$') {
+            continue
+        }
+
+        if ($section -eq '') {
+            if ($text -cmatch "^  mason_registry = '([^']+)',$") {
+                $registry = [pscustomobject] @{ Value = $Matches[1]; Line = $number }
+            }
+            elseif ($text -cmatch '^  (mason_tools|treesitter_parsers) = \{$') {
+                $section = $Matches[1]
+            }
+            elseif ($text -cnotmatch '^(return \{|\})$') {
+                $unreadable.Add($number)
+            }
+        }
+        elseif ($text -eq '  },') {
+            $section = ''
+        }
+        elseif ($section -eq 'mason_tools' -and $text -match "^    \['([^']+)'\] = '([^']+)',$") {
+            $tools[$Matches[1]] = [pscustomobject] @{ Value = $Matches[2]; Line = $number }
+        }
+        elseif ($section -eq 'treesitter_parsers' -and $text -match "^    '([^']+)',$") {
+            $parsers[$Matches[1]] = [pscustomobject] @{ Value = $Matches[1]; Line = $number }
+        }
+        else {
+            $unreadable.Add($number)
+        }
+    }
+
+    [pscustomobject] @{ Registry = $registry; Tools = $tools; Parsers = $parsers; UnreadableLines = $unreadable }
+}
+
+function Test-PinsFile {
+    <#
+    .SYNOPSIS
+        Returns a finding for every difference between src/config/lua/config/pins.lua and docs/PLUGINS.md (ADR-018):
+        the Mason registry, the Mason tools and their versions, and the tree-sitter parsers. Names are compared
+        exactly. Passes when neither file exists.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $documentPath = 'docs\PLUGINS.md'
+    $pinsPath = 'src\config\lua\config\pins.lua'
+    $documentFile = Join-Path $Root $documentPath
+    $pinsFile = Join-Path $Root $pinsPath
+    $hasDocument = Test-Path -LiteralPath $documentFile -PathType Leaf
+    $hasPins = Test-Path -LiteralPath $pinsFile -PathType Leaf
+
+    if (-not $hasDocument -and -not $hasPins) {
+        return
+    }
+    if (-not $hasPins) {
+        New-ValidationFinding -Path $documentPath -Line 1 -Message 'src/config/lua/config/pins.lua not found; it mirrors this document.'
+        return
+    }
+    if (-not $hasDocument) {
+        New-ValidationFinding -Path $pinsPath -Line 1 -Message 'docs/PLUGINS.md not found; this file mirrors it.'
+        return
+    }
+
+    $pins = Read-PinsFile -Path $pinsFile
+    foreach ($number in $pins.UnreadableLines) {
+        New-ValidationFinding -Path $pinsPath -Line $number `
+            -Message 'The line is not in the format of pins.lua, so its pins cannot be checked.'
+    }
+
+    # Mason registry.
+    $registryLine = $null
+    $parsersLine = $null
+    foreach ($line in Get-MarkdownLine -Path $documentFile) {
+        if ($null -eq $registryLine -and $line.Text -match '^- \*\*Registry:\*\* `([^`]+)`') {
+            $registryLine = [pscustomobject] @{ Value = $Matches[1]; Line = $line.Number }
+        }
+        elseif ($null -eq $parsersLine -and $line.Text -match '^Parsers installed:(.+)$') {
+            # Names in parentheses explain why a parser is needed; they are not entries of the list.
+            $names = [regex]::Matches(($Matches[1] -replace '\([^)]*\)', ''), '`([^`]+)`')
+            $parsersLine = [pscustomobject] @{
+                Value = @($names | ForEach-Object { $_.Groups[1].Value })
+                Line  = $line.Number
+            }
+        }
+    }
+    if ($null -eq $registryLine) {
+        New-ValidationFinding -Path $documentPath -Line 1 -Message "No '- **Registry:**' line with the Mason registry was found."
+    }
+    elseif ($null -eq $pins.Registry -or $pins.Registry.Value -cne $registryLine.Value) {
+        $pinned = if ($null -eq $pins.Registry) { 'none' } else { "'$($pins.Registry.Value)'" }
+        New-ValidationFinding -Path $documentPath -Line $registryLine.Line `
+            -Message "Mason registry: PLUGINS.md has '$($registryLine.Value)', pins.lua has $pinned."
+    }
+
+    # Mason tools.
+    $documentedTools = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($row in Get-MarkdownTableRow -Path $documentFile -Heading 'Mason registry and tools') {
+        $tool = [regex]::Match([string] $row.Cells['Mason package'], '^`([^`]+)`')
+        $version = [regex]::Match([string] $row.Cells['Version'], '^`([^`]+)`$')
+        if ($tool.Success) {
+            $documentedTools.Add($tool.Groups[1].Value) | Out-Null
+        }
+        if (-not $tool.Success -or -not $version.Success) {
+            New-ValidationFinding -Path $documentPath -Line $row.Line `
+                -Message 'The Mason tool row needs a package name and a version in backticks.'
+            continue
+        }
+
+        $name = $tool.Groups[1].Value
+        $documentVersion = $version.Groups[1].Value
+        if (-not $pins.Tools.ContainsKey($name)) {
+            New-ValidationFinding -Path $documentPath -Line $row.Line `
+                -Message "Mason tool $name is in PLUGINS.md but not in pins.lua."
+        }
+        elseif ($pins.Tools[$name].Value -cne $documentVersion) {
+            New-ValidationFinding -Path $documentPath -Line $row.Line -Message (("Mason tool {0} version: PLUGINS.md " +
+                "has '{1}', pins.lua has '{2}'.") -f $name, $documentVersion, $pins.Tools[$name].Value)
+        }
+    }
+    foreach ($name in $pins.Tools.Keys) {
+        if (-not $documentedTools.Contains($name)) {
+            New-ValidationFinding -Path $pinsPath -Line $pins.Tools[$name].Line `
+                -Message "Mason tool $name is in pins.lua but not in the Mason table of docs/PLUGINS.md."
+        }
+    }
+
+    # Tree-sitter parsers.
+    if ($null -eq $parsersLine) {
+        New-ValidationFinding -Path $documentPath -Line 1 -Message "No 'Parsers installed:' line was found."
+        return
+    }
+    foreach ($name in $parsersLine.Value) {
+        if (-not $pins.Parsers.ContainsKey($name)) {
+            New-ValidationFinding -Path $documentPath -Line $parsersLine.Line `
+                -Message "Tree-sitter parser $name is in PLUGINS.md but not in pins.lua."
+        }
+    }
+    foreach ($name in $pins.Parsers.Keys) {
+        if ($parsersLine.Value -cnotcontains $name) {
+            New-ValidationFinding -Path $pinsPath -Line $pins.Parsers[$name].Line `
+                -Message "Tree-sitter parser $name is in pins.lua but not in the parser list of docs/PLUGINS.md."
+        }
+    }
+}
+
 function Get-ValidationCheck {
     <#
     .SYNOPSIS
@@ -937,6 +1105,7 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
     [pscustomobject] @{ Name = 'Release manifest'; Command = 'Test-ReleaseManifest' }
     [pscustomobject] @{ Name = 'Plugin lockfile'; Command = 'Test-PluginLockfile' }
+    [pscustomobject] @{ Name = 'Tool and parser pins'; Command = 'Test-PinsFile' }
     [pscustomobject] @{ Name = 'No file deletion in src'; Command = 'Test-NoFileDeletion' }
 }
 
