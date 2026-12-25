@@ -80,7 +80,8 @@ files under `tests/` use `tests/PSScriptAnalyzerSettings.psd1`; suppress anythin
 resolve, and FR-, NFR-, and ADR- references (in Markdown, PowerShell, Lua, and YAML files) that name an ID defined in
 REQUIREMENTS.md or DECISIONS.md (build a deliberately undefined ID from parts in tests), and that
 `src/ReleaseManifest.psd1` matches the release version and Tier A and Tier B tables in COMPATIBILITY.md, that
-`src/config/lazy-lock.json` matches the plugin tables in PLUGINS.md, that `src/config/lua/config/pins.lua` matches the
+`src/config/lazy-lock.json` matches the plugin tables in PLUGINS.md, that every plugin in those tables except lazy.nvim
+is in exactly one file under `src/config/lua/plugins/` and no other plugin is, that `src/config/lua/config/pins.lua` matches the
 Mason registry, Mason tools, and tree-sitter parsers in PLUGINS.md, and that no
 PowerShell file under `src/` deletes files (`Remove-Item` and its aliases, `[IO.File]::Delete`, `[IO.Directory]::Delete`) outside
 `Remove-EmptyBackupFolder`, the one allowed exception (ADR-028). It exits 0 (all passed), 1

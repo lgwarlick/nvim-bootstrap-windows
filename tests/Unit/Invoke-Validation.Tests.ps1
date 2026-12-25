@@ -934,6 +934,163 @@ Describe 'Test-PluginLockfile' {
     }
 }
 
+Describe 'Test-PluginSpec' {
+    BeforeAll {
+        # Line numbers in these files are asserted below.
+        $script:SpecDocument = @(
+            '# Plugins'                                                                          # 1
+            ''                                                                                   # 2
+            '## Core plugins'                                                                    # 3
+            ''                                                                                   # 4
+            '| Plugin | Purpose | Pin | Commit |'                                                # 5
+            '|---|---|---|---|'                                                                  # 6
+            '| [folke/lazy.nvim](https://github.com/folke/lazy.nvim) | Manager | `v1` | `a` |'   # 7
+            '| [owner/core.nvim](https://github.com/owner/core.nvim) | Core | `v1` | `b` |'      # 8
+            ''                                                                                   # 9
+            '## Quality of life plugins'                                                         # 10
+            ''                                                                                   # 11
+            '| Plugin | Purpose | Pin | Commit |'                                                # 12
+            '|---|---|---|---|'                                                                  # 13
+            '| [owner/extra.nvim](https://github.com/owner/extra.nvim) | Extra | `v2` | `c` |'   # 14
+            ''                                                                                   # 15
+            '## Plugin dependencies'                                                             # 16
+            ''                                                                                   # 17
+            '| Plugin | Required by | Pin | Commit |'                                            # 18
+            '|---|---|---|---|'                                                                  # 19
+            '| [owner/library](https://github.com/owner/library) | extra.nvim | `v3` | `d` |'    # 20
+        )
+        $script:CoreSpec = "return {`n  'owner/core.nvim',`n}`n"
+        # The library is named twice in one file, which is allowed.
+        $script:ExtraSpec = "return {`n  { 'owner/library' },`n  { 'owner/extra.nvim', dependencies = { 'owner/library' } },`n}`n"
+
+        function Write-SpecFixture {
+            param([string] $Root, [hashtable] $Specs, [string[]] $Document = $script:SpecDocument)
+
+            Write-FixtureText -Root $Root -RelativePath 'docs\PLUGINS.md' -Content (($Document -join "`n") + "`n")
+            foreach ($name in $Specs.Keys) {
+                Write-FixtureText -Root $Root -RelativePath "src\config\lua\plugins\$name" -Content $Specs[$name]
+            }
+        }
+    }
+
+    BeforeEach {
+        $root = New-FixtureRoot
+    }
+
+    It 'passes when every plugin except lazy.nvim is in one file' {
+        Write-SpecFixture -Root $root -Specs @{ 'core.lua' = $script:CoreSpec; 'extra.lua' = $script:ExtraSpec }
+
+        @(Test-PluginSpec -Root $root).Count | Should -Be 0
+    }
+
+    It 'passes when neither PLUGINS.md nor the plugin files exist' {
+        @(Test-PluginSpec -Root $root).Count | Should -Be 0
+    }
+
+    It 'fails when a plugin is in no file, with the PLUGINS.md line' {
+        Write-SpecFixture -Root $root -Specs @{ 'extra.lua' = $script:ExtraSpec }
+
+        $findings = @(Test-PluginSpec -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'docs\PLUGINS.md'
+        $findings[0].Line | Should -Be 8
+        $findings[0].Message | Should -BeLike '*owner/core.nvim*'
+    }
+
+    It 'fails when a plugin is in two files, with the line in the second file and the name of the first' {
+        Write-SpecFixture -Root $root -Specs @{
+            'core.lua'  = $script:CoreSpec
+            'extra.lua' = $script:ExtraSpec
+            'more.lua'  = "return {`n`n  { 'owner/core.nvim' },`n}`n"
+        }
+
+        $findings = @(Test-PluginSpec -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\config\lua\plugins\more.lua'
+        $findings[0].Line | Should -Be 3
+        $findings[0].Message | Should -BeLike '*owner/core.nvim*core.lua*'
+    }
+
+    It 'fails on an unlisted plugin written as <Label>, with its line' -ForEach @(
+        @{ Label = 'a name in single quotes'; Text = "'other/plugin'"; Plugin = 'other/plugin' }
+        @{ Label = 'a name in double quotes'; Text = '"other/plugin"'; Plugin = 'other/plugin' }
+        @{ Label = 'a name in long brackets'; Text = '[[other/plugin]]'; Plugin = 'other/plugin' }
+        @{ Label = 'a GitHub address'; Text = "url = 'https://github.com/other/plugin.git'"; Plugin = 'other/plugin' }
+        @{ Label = 'a fork of a listed plugin'; Text = "'other/core.nvim'"; Plugin = 'other/core.nvim' }
+        @{ Label = 'a listed name in other capitals'; Text = "'Owner/core.nvim'"; Plugin = 'Owner/core.nvim' }
+    ) {
+        Write-SpecFixture -Root $root -Specs @{
+            'core.lua'  = $script:CoreSpec
+            'extra.lua' = $script:ExtraSpec
+            'other.lua' = "-- A comment.`nreturn {`n  { $Text },`n}`n"
+        }
+
+        $findings = @(Test-PluginSpec -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\config\lua\plugins\other.lua'
+        $findings[0].Line | Should -Be 3
+        $findings[0].Message | Should -BeLike "*$Plugin*not*PLUGINS.md*"
+    }
+
+    It 'fails when a plugin file has lazy.nvim, which lua/config/lazy.lua starts' {
+        Write-SpecFixture -Root $root -Specs @{
+            'core.lua'  = $script:CoreSpec
+            'extra.lua' = $script:ExtraSpec
+            'lazy.lua'  = "return { 'folke/lazy.nvim' }`n"
+        }
+
+        $findings = @(Test-PluginSpec -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Path | Should -Be 'src\config\lua\plugins\lazy.lua'
+        $findings[0].Line | Should -Be 1
+        $findings[0].Message | Should -BeLike '*lazy.nvim*lua/config/lazy.lua*'
+    }
+
+    It 'reads files in subfolders' {
+        Write-SpecFixture -Root $root -Specs @{ 'core\init.lua' = $script:CoreSpec; 'extra.lua' = $script:ExtraSpec }
+
+        @(Test-PluginSpec -Root $root).Count | Should -Be 0
+    }
+
+    It 'ignores names in comments, and quotes and dashes inside strings' {
+        $spec = @(
+            "-- It's like 'other/one'."
+            "--[[ 'other/two'"
+            "'other/three' ]]"
+            'return {'
+            "  desc = 'it\'s -- not a comment', 'owner/core.nvim', -- 'other/four'"
+            "  file = 'some/path/other.lua', command = 'a/b c',"
+            '}'
+        ) -join "`n"
+        Write-SpecFixture -Root $root -Specs @{ 'core.lua' = $spec; 'extra.lua' = $script:ExtraSpec }
+
+        @(Test-PluginSpec -Root $root) | ForEach-Object { $_.Message } | Should -BeNullOrEmpty
+    }
+
+    It 'does not count a plugin that is only in a comment' {
+        Write-SpecFixture -Root $root -Specs @{ 'core.lua' = "-- 'owner/core.nvim'`nreturn {}`n"; 'extra.lua' = $script:ExtraSpec }
+
+        @(Test-PluginSpec -Root $root).Line | Should -Be 8
+    }
+
+    It 'fails when the plugin files exist without PLUGINS.md' {
+        Write-FixtureText -Root $root -RelativePath 'src\config\lua\plugins\core.lua' -Content $script:CoreSpec
+
+        $findings = @(Test-PluginSpec -Root $root)
+
+        $findings.Count | Should -Be 1
+        $findings[0].Message | Should -BeLike '*docs/PLUGINS.md*not found*'
+    }
+
+    It 'is one of the checks the runner runs' {
+        @(Get-ValidationCheck | Where-Object { $_.Command -eq 'Test-PluginSpec' }).Count | Should -Be 1
+    }
+}
+
 Describe 'Test-PinsFile' {
     BeforeAll {
         # Line numbers in both files are asserted below.

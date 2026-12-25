@@ -23,6 +23,9 @@
                                and versions in docs/COMPATIBILITY.md, and nothing else (ADR-018).
       Plugin lockfile          src/config/lazy-lock.json has the plugins and commits in the plugin tables of
                                docs/PLUGINS.md, and nothing else (FR-41, ADR-018).
+      Plugin spec files        Every plugin in the plugin tables of docs/PLUGINS.md is in exactly one file under
+                               src/config/lua/plugins/, and no other plugin is. lazy.nvim is in none: it is started by
+                               src/config/lua/config/lazy.lua (FR-41, ADR-019).
       Tool and parser pins     src/config/lua/config/pins.lua has the Mason registry, Mason tool versions, and
                                tree-sitter parsers in docs/PLUGINS.md, and nothing else (ADR-018).
       No file deletion in src  No PowerShell file under src\ calls Remove-Item or its aliases, [IO.File]::Delete, or
@@ -67,6 +70,9 @@ $script:DeletingCommands = @('Remove-Item', 'rm', 'ri', 'rd', 'rmdir', 'del', 'e
 $script:DeletingTypes = @('IO.File', 'System.IO.File', 'IO.Directory', 'System.IO.Directory')
 # The only functions in src\ allowed to delete: the empty folder of a failed backup (ADR-028).
 $script:DeletionAllowedFunctions = @('Remove-EmptyBackupFolder')
+
+# The tables in docs/PLUGINS.md that list the approved plugins.
+$script:PluginTableHeadings = @('Core plugins', 'Quality of life plugins', 'Plugin dependencies')
 
 # A drive letter, \Users\ or /Users/, then a name. A name starting with a character that marks a placeholder or a
 # variable (<name>, $env:USERNAME, %USERNAME%) is not a literal path.
@@ -887,7 +893,7 @@ function Test-PluginLockfile {
     }
 
     $documented = New-Object 'System.Collections.Generic.HashSet[string]'
-    foreach ($heading in @('Core plugins', 'Quality of life plugins', 'Plugin dependencies')) {
+    foreach ($heading in $script:PluginTableHeadings) {
         foreach ($row in Get-MarkdownTableRow -Path $documentFile -Heading $heading) {
             $plugin = [regex]::Match([string] $row.Cells['Plugin'], '^\[[^/\]]+/([^\]]+)\]')
             $commit = [regex]::Match([string] $row.Cells['Commit'], '^`([0-9a-f]{40})`$')
@@ -917,6 +923,117 @@ function Test-PluginLockfile {
         if (-not $documented.Contains($name)) {
             New-ValidationFinding -Path $lockPath -Line $locked[$name].Line `
                 -Message "$name is in the lockfile but not in the plugin tables of docs/PLUGINS.md."
+        }
+    }
+}
+
+function Get-LuaPluginReference {
+    <#
+    .SYNOPSIS
+        Returns the Name (owner/name) and Line of every plugin named in a Lua file, without running Lua. A plugin is a
+        string that is only owner/name, or the GitHub address of one. Comments are skipped.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    # Comments are matched too, so that a quote in a comment or dashes in a string cannot be mistaken for the other.
+    $tokenPattern = @(
+        '--\[(?<level>=*)\[.*?\]\k<level>\]'                             # a long comment
+        '--[^\r\n]*'                                                     # a comment
+        '(?<quote>[''"])(?<text>(?:\\.|(?!\k<quote>)[^\\\r\n])*)\k<quote>' # a quoted string
+        '\[(?<level>=*)\[(?<text>.*?)\]\k<level>\]'                      # a long string
+    ) -join '|'
+    $pluginPattern = '^(?:https://github\.com/|git@github\.com:)?(?<name>[\w-]+/[\w.-]+?)(?:\.git)?/?$'
+
+    $content = [System.IO.File]::ReadAllText($Path)
+    foreach ($token in [regex]::Matches($content, $tokenPattern, 'Singleline')) {
+        if (-not $token.Groups['text'].Success) {
+            continue
+        }
+        $plugin = [regex]::Match($token.Groups['text'].Value, $pluginPattern)
+        if ($plugin.Success) {
+            [pscustomobject] @{
+                Name = $plugin.Groups['name'].Value
+                Line = $content.Substring(0, $token.Index).Split("`n").Count
+            }
+        }
+    }
+}
+
+function Test-PluginSpec {
+    <#
+    .SYNOPSIS
+        Returns a finding for every plugin in the plugin tables of docs/PLUGINS.md that is not in exactly one file
+        under src/config/lua/plugins/, and for every other plugin named there (FR-41, ADR-019). lazy.nvim must be in
+        no file, because src/config/lua/config/lazy.lua starts it. Plugins are matched by owner and name, exactly.
+        Passes when neither the document nor a plugin file exists.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $documentPath = 'docs\PLUGINS.md'
+    $specFolder = 'src\config\lua\plugins'
+    $manager = 'folke/lazy.nvim'
+    $documentFile = Join-Path $Root $documentPath
+    $specRoot = Join-Path $Root $specFolder
+    $specFiles = @()
+    if (Test-Path -LiteralPath $specRoot -PathType Container) {
+        $specFiles = @(Get-ChildItem -LiteralPath $specRoot -Recurse -File -Filter '*.lua' | Sort-Object -Property FullName)
+    }
+
+    if (-not (Test-Path -LiteralPath $documentFile -PathType Leaf)) {
+        if ($specFiles.Count -gt 0) {
+            New-ValidationFinding -Path $specFolder -Line 1 -Message 'docs/PLUGINS.md not found; it lists the approved plugins.'
+        }
+        return
+    }
+
+    # The line of each plugin. Test-PluginLockfile reports a row that is not in the expected format.
+    $documented = New-Object 'System.Collections.Generic.Dictionary[string,int]'
+    foreach ($heading in $script:PluginTableHeadings) {
+        foreach ($row in Get-MarkdownTableRow -Path $documentFile -Heading $heading) {
+            $plugin = [regex]::Match([string] $row.Cells['Plugin'], '^\[([^/\]]+/[^\]]+)\]')
+            if ($plugin.Success) {
+                $documented[$plugin.Groups[1].Value] = $row.Line
+            }
+        }
+    }
+
+    # The first file of each plugin. A plugin can be named more than once in that file, for example as a dependency.
+    $firstFile = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+    foreach ($file in $specFiles) {
+        $relativePath = $specFolder + $file.FullName.Substring((Get-Item -LiteralPath $specRoot).FullName.Length)
+        $reported = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($reference in Get-LuaPluginReference -Path $file.FullName) {
+            $name = $reference.Name
+            $message = $null
+            if ($name -ceq $manager) {
+                $message = "$name must not be in a plugin file; src/config/lua/config/lazy.lua starts it."
+            }
+            elseif (-not $documented.ContainsKey($name)) {
+                $message = "$name is not in the plugin tables of docs/PLUGINS.md."
+            }
+            elseif (-not $firstFile.ContainsKey($name)) {
+                $firstFile[$name] = $relativePath
+            }
+            elseif ($firstFile[$name] -ne $relativePath) {
+                $message = "$name is also in $($firstFile[$name]); a plugin belongs in exactly one plugin file."
+            }
+
+            if ($message -and $reported.Add($name)) {
+                New-ValidationFinding -Path $relativePath -Line $reference.Line -Message $message
+            }
+        }
+    }
+
+    foreach ($name in $documented.Keys) {
+        if ($name -cne $manager -and -not $firstFile.ContainsKey($name)) {
+            New-ValidationFinding -Path $documentPath -Line $documented[$name] `
+                -Message "$name is in PLUGINS.md but in no file under src/config/lua/plugins/."
         }
     }
 }
@@ -1105,6 +1222,7 @@ function Get-ValidationCheck {
     [pscustomobject] @{ Name = 'Requirement and decision IDs'; Command = 'Test-DocumentId' }
     [pscustomobject] @{ Name = 'Release manifest'; Command = 'Test-ReleaseManifest' }
     [pscustomobject] @{ Name = 'Plugin lockfile'; Command = 'Test-PluginLockfile' }
+    [pscustomobject] @{ Name = 'Plugin spec files'; Command = 'Test-PluginSpec' }
     [pscustomobject] @{ Name = 'Tool and parser pins'; Command = 'Test-PinsFile' }
     [pscustomobject] @{ Name = 'No file deletion in src'; Command = 'Test-NoFileDeletion' }
 }
