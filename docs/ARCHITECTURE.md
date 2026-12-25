@@ -244,7 +244,7 @@ Approved 2026-11-25. Everything not listed keeps Neovim's default.
 | Undo | Persistent (`undofile`); stored under `stdpath('state')`, never backed up or touched by the bootstrapper |
 | Search | Case-insensitive unless the pattern has a capital (`ignorecase`, `smartcase`) |
 | Indentation | Spaces; PowerShell 4, Terraform/HCL 2, YAML 2 (matching their formatters) |
-| Formatting | On save for PowerShell, Terraform, and YAML; also `<leader>f` to format manually |
+| Formatting | On save for PowerShell, Terraform (including `.hcl` files), and YAML; also `<leader>f` to format manually |
 | Linting | When a file is opened and after each save |
 | Colorscheme | Neovim default |
 

@@ -39,7 +39,7 @@ Per area:
 | Area | Must provide |
 |---|---|
 | LSP | `vim.lsp.config` / `vim.lsp.enable` for powershell_es, terraformls, yamlls. Mason uses the pinned registry; nothing is installed automatically at startup. powershell_es runs on `pwsh` with the Mason-installed bundle (ADR-017). |
-| Formatting | conform.nvim: PowerShell through the language server, Terraform through `terraform fmt`, YAML through prettier. Format on save, plus `<leader>f`. |
+| Formatting | conform.nvim: PowerShell through the language server, Terraform and `.hcl` files through `terraform fmt`, YAML through prettier. Format on save, plus `<leader>f`. |
 | Linting | nvim-lint: yamllint for YAML, tflint for Terraform, on open and after save. PowerShell linting comes from the language server (PSScriptAnalyzer). |
 | Tree-sitter | nvim-treesitter `main`: highlighting enabled for the parsers in `pins.lua`; parsers are installed only by the bootstrapper. |
 | Completion | blink.cmp `default` keymap preset, prebuilt Rust fuzzy matcher, completion kinds rendered without Nerd Font glyphs. |

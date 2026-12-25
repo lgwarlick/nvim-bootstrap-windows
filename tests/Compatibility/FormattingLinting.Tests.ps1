@@ -92,7 +92,7 @@ Describe 'lua/plugins/formatting.lua and lua/plugins/linting.lua' {
 
         $samples = Join-Path $sandbox.Root 'samples'
         New-Item -ItemType Directory -Path $samples | Out-Null
-        $sampleNames = 'script.ps1', 'main.tf', 'values.tfvars', 'data.yaml', 'notes.txt'
+        $sampleNames = 'script.ps1', 'main.tf', 'values.tfvars', 'stack.hcl', 'data.yaml', 'notes.txt'
         foreach ($name in $sampleNames) {
             [System.IO.File]::WriteAllText((Join-Path $samples $name), "unformatted`n")
         }
@@ -191,6 +191,7 @@ io.stdout:write(vim.json.encode(result))
         It 'formats <File> with <Formatter> on save' -ForEach @(
             @{ File = 'main.tf'; Formatter = 'terraform_fmt'; Output = 'formatted by terraform fmt' }
             @{ File = 'values.tfvars'; Formatter = 'terraform_fmt'; Output = 'formatted by terraform fmt' }
+            @{ File = 'stack.hcl'; Formatter = 'terraform_fmt'; Output = 'formatted by terraform fmt' }
             @{ File = 'data.yaml'; Formatter = 'prettier'; Output = 'formatted by prettier' }
         ) {
             $entry = $withTools.files.$File
@@ -226,7 +227,7 @@ io.stdout:write(vim.json.encode(result))
         }
 
         It 'lints no other file' {
-            foreach ($name in 'script.ps1', 'values.tfvars', 'notes.txt') {
+            foreach ($name in 'script.ps1', 'values.tfvars', 'stack.hcl', 'notes.txt') {
                 @($withTools.files.$name.on_open) | Should -BeNullOrEmpty
             }
         }
@@ -235,7 +236,7 @@ io.stdout:write(vim.json.encode(result))
     Context 'without the tools' {
         It 'opens and saves every file with no errors, and leaves it unchanged' {
             $withoutTools.errmsg | Should -BeNullOrEmpty
-            foreach ($name in 'main.tf', 'data.yaml') {
+            foreach ($name in 'main.tf', 'stack.hcl', 'data.yaml') {
                 @($withoutTools.files.$name.saved) | Should -Be 'unformatted'
                 @($withoutTools.files.$name.on_open) | Should -BeNullOrEmpty
             }
