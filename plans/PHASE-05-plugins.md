@@ -23,8 +23,9 @@ Complete the configuration described in ARCHITECTURE.md (file map, settings, and
 - `lua/config/options.lua` and `keymaps.lua`: the approved Editor defaults, with the leader key set before lazy.nvim
   loads and per-language indentation.
 - `lua/config/lazy.lua`: clone lazy.nvim at the commit in `lazy-lock.json`, then start it with: update checker off,
-  change detection off, luarocks off (known issue 5), and missing-plugin installation off so opening the editor never
-  downloads anything. The clone runs only when the environment variable set by the bootstrapper's headless runs is
+  change detection off, luarocks off (known issue 5), and missing-plugin installation off on a normal start so opening the
+  editor never downloads anything. The bootstrapper's headless runs turn it on, because `Lazy! restore` skips a plugin
+  that is not installed. The clone runs only when the environment variable set by the bootstrapper's headless runs is
   present. On a normal start without lazy.nvim, skip plugin loading and show a message telling the user to rerun the
   bootstrapper; the rest of the configuration must load without errors (ARCHITECTURE.md, "Neovim configuration").
 - `lua/config/pins.lua`: Mason registry tag, Mason tool versions, and tree-sitter parser list, exactly as in

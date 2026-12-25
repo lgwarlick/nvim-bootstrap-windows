@@ -71,7 +71,9 @@ require('lazy').setup({
   local_spec = false,
   defaults = { cond = vim.env.NVIM_BOOTSTRAP_INSTALL ~= '1' and is_plugin_installed or nil },
   lockfile = lockfile,
-  install = { missing = false },
+  -- Bootstrapper runs install missing plugins at their locked commits: `Lazy! restore` skips a plugin that is not
+  -- installed. A normal start never installs anything.
+  install = { missing = vim.env.NVIM_BOOTSTRAP_INSTALL == '1' },
   checker = { enabled = false },
   change_detection = { enabled = false },
   -- No approved plugin needs luarocks.

@@ -1233,6 +1233,256 @@ function Install-NeovimConfiguration {
     return $result
 }
 
+# --- Plugins and tools ----------------------------------------------------------------------------------------------
+# Step 7 (PHASE-05-plugins.md, "Step 7"). Each function checks what is there first, installs only what is missing or
+# wrong, and verifies the result. The caller has made sure that Neovim is closed (FR-34).
+
+# blink.cmp's prebuilt matcher, below stdpath('data').
+$script:MatcherFolder = 'lazy\blink.cmp\target\release'
+
+# Waits until blink.cmp has chosen its matcher, which includes downloading it. blink.cmp defines its highlight groups
+# only after that. Neovim's own time limit is a little shorter than the wrapper's, so that this message is the one shown.
+$script:MatcherWaitCommand = @'
++lua vim.wait({0}, function() return vim.fn.hlexists('BlinkCmpMenu') == 1 end, 50)
+'@
+
+function Invoke-NeovimInstall {
+    <#
+    .SYNOPSIS
+        Runs headless Neovim as the installer: with NVIM_BOOTSTRAP_INSTALL set, which the configuration needs before it
+        downloads anything (lua/config/lazy.lua). Returns the result of Invoke-NeovimHeadless.
+
+    .PARAMETER ArgumentList
+        The arguments passed to nvim.exe after --headless.
+
+    .PARAMETER TimeoutSeconds
+        How long Neovim may run before the call fails.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string[]] $ArgumentList,
+        [Parameter(Mandatory)] [ValidateRange(1, [int]::MaxValue)] [int] $TimeoutSeconds
+    )
+
+    $original = $env:NVIM_BOOTSTRAP_INSTALL
+    $env:NVIM_BOOTSTRAP_INSTALL = '1'
+    try {
+        Invoke-NeovimHeadless -ArgumentList $ArgumentList -TimeoutSeconds $TimeoutSeconds
+    }
+    finally {
+        $env:NVIM_BOOTSTRAP_INSTALL = $original
+    }
+}
+
+function Get-PluginLock {
+    <#
+    .SYNOPSIS
+        Returns the Name and locked Commit of every plugin in a lazy-lock.json file. Reads only.
+
+    .PARAMETER Path
+        The lockfile.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $lock = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($Path))
+    foreach ($entry in $lock.PSObject.Properties) {
+        $commit = $entry.Value.PSObject.Properties['commit']
+        if (-not $commit -or [string] $commit.Value -notmatch '^[0-9a-f]{40}$') {
+            throw "$Path has no commit for $($entry.Name)."
+        }
+        [pscustomobject] @{ Name = $entry.Name; Commit = $commit.Value }
+    }
+}
+
+function Get-PluginCommit {
+    <#
+    .SYNOPSIS
+        Returns the commit a plugin folder is at, or nothing if the plugin is missing or incomplete. Reads only.
+
+    .DESCRIPTION
+        lazy.nvim keeps a file named <plugin>.cloning next to the folder while it clones, so a folder with that file
+        is an interrupted clone, which lazy.nvim clones again. A folder that is not a Git clone did not come from
+        lazy.nvim, which cannot restore it either: that is an error, and the folder is left alone.
+
+    .PARAMETER Path
+        The plugin's folder.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path) -or (Test-Path -LiteralPath "$Path.cloning")) {
+        return
+    }
+    $gitFolder = Join-Path $Path '.git'
+    if (-not (Test-Path -LiteralPath $gitFolder)) {
+        throw "$Path is not a Git clone, so the plugin cannot be installed there. Move it to another place and run again."
+    }
+    # --git-dir: without it, Git would look for a repository in the parent folders.
+    $result = Invoke-ExternalProgram -FilePath 'git.exe' -TimeoutSeconds 60 -ArgumentList '--git-dir', $gitFolder,
+        'rev-parse', '--verify', 'HEAD'
+    if ($result.ExitCode -eq 0) {
+        return ([string] @($result.Output)[0]).Trim()
+    }
+}
+
+function Get-OutdatedPlugin {
+    <#
+    .SYNOPSIS
+        Returns the plugins that are not at their locked commit: Name, Commit (locked), and Found (empty if missing).
+        Reads only.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+
+    .PARAMETER Lock
+        The locked plugins (Get-PluginLock).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath,
+        [Parameter(Mandatory)] [object[]] $Lock
+    )
+
+    foreach ($plugin in $Lock) {
+        $found = Get-PluginCommit -Path (Join-Path $DataPath "lazy\$($plugin.Name)")
+        if ($found -ne $plugin.Commit) {
+            [pscustomobject] @{ Name = $plugin.Name; Commit = $plugin.Commit; Found = $found }
+        }
+    }
+}
+
+function Test-CompletionMatcher {
+    <#
+    .SYNOPSIS
+        Returns $true when blink.cmp's prebuilt matcher is completely downloaded and matches its checksum. Reads only.
+
+    .DESCRIPTION
+        blink.cmp writes the version v0.0.0 before a download and the real version after it.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath
+    )
+
+    $folder = Join-Path $DataPath $script:MatcherFolder
+    $library = Join-Path $folder 'libblink_cmp_fuzzy.dll'
+    $versionPath = Join-Path $folder 'version'
+    foreach ($path in $library, "$library.sha256", $versionPath) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            return $false
+        }
+    }
+    if ([System.IO.File]::ReadAllText($versionPath).Trim() -eq 'v0.0.0') {
+        return $false
+    }
+    $expected = ([System.IO.File]::ReadAllText("$library.sha256").Trim() -split '\s+')[0]
+    return ((Get-FileHash -LiteralPath $library -Algorithm SHA256).Hash -eq $expected)
+}
+
+function Invoke-PluginRestore {
+    <#
+    .SYNOPSIS
+        Installs every plugin at its locked commit with lazy.nvim, downloads blink.cmp's prebuilt matcher, and verifies
+        both (FR-40, FR-41). Returns Status (Unchanged, Restored, or WouldRestore with -WhatIf) and Plugins (the names
+        that were missing or at another commit).
+
+    .DESCRIPTION
+        Only `Lazy! restore` is run (ADR-008), and only for the plugins that need it. When it starts with
+        NVIM_BOOTSTRAP_INSTALL set, lazy.nvim first installs missing plugins at their locked commits, because restore
+        itself skips a plugin that is not installed.
+
+        lazy.nvim rewrites lazy-lock.json with the commits it finds, so the file is put back after every start. When a
+        plugin is missing and another is at the wrong commit, lazy.nvim records the wrong commit before it restores,
+        and leaves that plugin where it is; a second start with the original file corrects it.
+
+    .PARAMETER ConfigPath
+        The deployed configuration folder, stdpath('config') (Get-NeovimPath).
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+
+    .PARAMETER LockPath
+        The release lockfile. Default: config\lazy-lock.json next to this module.
+
+    .PARAMETER TimeoutSeconds
+        How long each Neovim start may take.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $ConfigPath,
+        [Parameter(Mandatory)] [string] $DataPath,
+        [string] $LockPath = (Join-Path $PSScriptRoot 'config\lazy-lock.json'),
+        [ValidateRange(10, 86400)] [int] $TimeoutSeconds = 900
+    )
+
+    $lock = @(Get-PluginLock -Path $LockPath)
+    $outdated = @(Get-OutdatedPlugin -DataPath $DataPath -Lock $lock)
+    $result = [pscustomobject] @{
+        Status  = 'Unchanged'
+        Plugins = @($outdated | ForEach-Object { $_.Name })
+    }
+    if ($outdated.Count -eq 0 -and (Test-CompletionMatcher -DataPath $DataPath)) {
+        return $result
+    }
+    $target = if ($outdated.Count -gt 0) { $result.Plugins -join ', ' } else { "blink.cmp's prebuilt matcher" }
+    if (-not $PSCmdlet.ShouldProcess($target, 'Install at the locked version')) {
+        $result.Status = 'WouldRestore'
+        return $result
+    }
+
+    $describeOutput = {
+        param($Run)
+        $text = @($Run.ErrorOutput | Where-Object { $_ -match '\S' } | Select-Object -First 5) -join ' / '
+        if ($text) { " Neovim reported: $text" }
+    }
+    $liveLockPath = Join-Path $ConfigPath 'lazy-lock.json'
+    $liveLock = [System.IO.File]::ReadAllBytes($liveLockPath)
+    try {
+        for ($pass = 1; $pass -le 2 -and $outdated.Count -gt 0; $pass++) {
+            Write-BootstrapMessage "Installing $($outdated.Count) plugin(s). This can take a few minutes."
+            $names = @($outdated | ForEach-Object { $_.Name }) -join ' '
+            $run = Invoke-NeovimInstall -ArgumentList "+Lazy! restore $names", '+qa!' -TimeoutSeconds $TimeoutSeconds
+            [System.IO.File]::WriteAllBytes($liveLockPath, $liveLock)
+            $outdated = @(Get-OutdatedPlugin -DataPath $DataPath -Lock $lock)
+        }
+        if ($outdated.Count -gt 0) {
+            $problems = foreach ($plugin in $outdated) {
+                $found = if ($plugin.Found) { "found $($plugin.Found)" } else { 'missing' }
+                "$($plugin.Name) ($found, locked $($plugin.Commit))"
+            }
+            throw "Plugins are not at their locked commits: $($problems -join '; ').$(& $describeOutput $run)"
+        }
+
+        if (-not (Test-CompletionMatcher -DataPath $DataPath)) {
+            Write-BootstrapMessage "Downloading blink.cmp's prebuilt matcher."
+            $wait = $script:MatcherWaitCommand -f (($TimeoutSeconds - 5) * 1000)
+            $run = Invoke-NeovimInstall -ArgumentList $wait, '+qa!' -TimeoutSeconds $TimeoutSeconds
+            if (-not (Test-CompletionMatcher -DataPath $DataPath)) {
+                throw "The prebuilt matcher of blink.cmp was not downloaded.$(& $describeOutput $run)"
+            }
+        }
+    }
+    finally {
+        [System.IO.File]::WriteAllBytes($liveLockPath, $liveLock)
+    }
+    $result.Status = 'Restored'
+    return $result
+}
+
 # --- Installation ---------------------------------------------------------------------------------------------------
 # Steps 1-3 (ARCHITECTURE.md, Execution flow). Every install goes through ShouldProcess.
 
