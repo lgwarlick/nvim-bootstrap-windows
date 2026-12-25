@@ -1275,6 +1275,25 @@ function Invoke-NeovimInstall {
     }
 }
 
+function Get-NeovimReport {
+    <#
+    .SYNOPSIS
+        Returns the first lines of Neovim's error output as a sentence to add to an error message, or an empty string.
+
+    .PARAMETER Run
+        The result of Invoke-NeovimInstall.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Run
+    )
+
+    $text = @($Run.ErrorOutput | Where-Object { $_ -match '\S' } | Select-Object -First 5) -join ' / '
+    if ($text) { return " Neovim reported: $text" }
+    return ''
+}
+
 function Get-PluginLock {
     <#
     .SYNOPSIS
@@ -1444,11 +1463,6 @@ function Invoke-PluginRestore {
         return $result
     }
 
-    $describeOutput = {
-        param($Run)
-        $text = @($Run.ErrorOutput | Where-Object { $_ -match '\S' } | Select-Object -First 5) -join ' / '
-        if ($text) { " Neovim reported: $text" }
-    }
     $liveLockPath = Join-Path $ConfigPath 'lazy-lock.json'
     $liveLock = [System.IO.File]::ReadAllBytes($liveLockPath)
     try {
@@ -1464,7 +1478,7 @@ function Invoke-PluginRestore {
                 $found = if ($plugin.Found) { "found $($plugin.Found)" } else { 'missing' }
                 "$($plugin.Name) ($found, locked $($plugin.Commit))"
             }
-            throw "Plugins are not at their locked commits: $($problems -join '; ').$(& $describeOutput $run)"
+            throw "Plugins are not at their locked commits: $($problems -join '; ').$(Get-NeovimReport -Run $run)"
         }
 
         if (-not (Test-CompletionMatcher -DataPath $DataPath)) {
@@ -1472,7 +1486,7 @@ function Invoke-PluginRestore {
             $wait = $script:MatcherWaitCommand -f (($TimeoutSeconds - 5) * 1000)
             $run = Invoke-NeovimInstall -ArgumentList $wait, '+qa!' -TimeoutSeconds $TimeoutSeconds
             if (-not (Test-CompletionMatcher -DataPath $DataPath)) {
-                throw "The prebuilt matcher of blink.cmp was not downloaded.$(& $describeOutput $run)"
+                throw "The prebuilt matcher of blink.cmp was not downloaded.$(Get-NeovimReport -Run $run)"
             }
         }
     }
@@ -1480,6 +1494,220 @@ function Invoke-PluginRestore {
         [System.IO.File]::WriteAllBytes($liveLockPath, $liveLock)
     }
     $result.Status = 'Restored'
+    return $result
+}
+
+function Get-MasonPin {
+    <#
+    .SYNOPSIS
+        Returns the pinned Mason registry (Repository, Version) and Tools (Name, Version) from pins.lua. Reads only.
+
+    .DESCRIPTION
+        Reads the file line by line, without running Lua, in the format that validation enforces.
+
+    .PARAMETER Path
+        The pins.lua file.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $registry = $null
+    $tools = New-Object System.Collections.Generic.List[object]
+    $inTools = $false
+    foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+        if ($inTools) {
+            if ($line -cmatch "^    \['([^']+)'\] = '([^']+)',$") {
+                $tools.Add([pscustomobject] @{ Name = $Matches[1]; Version = $Matches[2] })
+            }
+            elseif ($line -ceq '  },') {
+                $inTools = $false
+            }
+            elseif ($line -match '\S') {
+                throw "$Path has a Mason tool in an unknown format: $($line.Trim())"
+            }
+        }
+        elseif ($line -cmatch "^  mason_registry = 'github:([^'@]+)@([^']+)',$") {
+            $registry = [pscustomobject] @{ Repository = $Matches[1]; Version = $Matches[2] }
+        }
+        elseif ($line -ceq '  mason_tools = {') {
+            $inTools = $true
+        }
+    }
+    if (-not $registry -or $tools.Count -eq 0) {
+        throw "$Path does not list a Mason registry and Mason tools (pins.lua)."
+    }
+    [pscustomobject] @{ Registry = $registry; Tools = $tools.ToArray() }
+}
+
+function Read-MasonFile {
+    <#
+    .SYNOPSIS
+        Returns the contents of one of Mason's JSON files, or nothing if it is missing or damaged. Reads only.
+
+    .DESCRIPTION
+        A damaged file counts as missing: a stopped install can leave one, and installing again replaces it.
+
+    .PARAMETER Path
+        The JSON file.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return
+    }
+    $text = [System.IO.File]::ReadAllText($Path)
+    try {
+        ConvertFrom-Json -InputObject $text
+    }
+    catch [System.ArgumentException] {
+        Write-Verbose "$Path is damaged: $($_.Exception.Message)"
+    }
+}
+
+function Test-MasonRegistry {
+    <#
+    .SYNOPSIS
+        Returns $true when the pinned registry is downloaded. Reads only.
+
+    .PARAMETER MasonPath
+        Mason's folder, stdpath('data')\mason.
+
+    .PARAMETER Registry
+        The pinned registry (Get-MasonPin).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $MasonPath,
+        [Parameter(Mandatory)] [pscustomobject] $Registry
+    )
+
+    $folder = Join-Path $MasonPath "registries\github\$($Registry.Repository.Replace('/', '\'))"
+    if (-not (Test-Path -LiteralPath (Join-Path $folder 'registry.json') -PathType Leaf)) {
+        return $false
+    }
+    # Mason writes info.json last.
+    $info = Read-MasonFile -Path (Join-Path $folder 'info.json')
+    return [bool] ($info -and $info.PSObject.Properties['version'] -and $info.version -ceq $Registry.Version)
+}
+
+function Get-OutdatedMasonTool {
+    <#
+    .SYNOPSIS
+        Returns the tools that are not installed at their pinned version: Name, Version (pinned), and Found (empty if
+        missing or incomplete). Reads only.
+
+    .DESCRIPTION
+        Mason writes a tool's receipt as the last step of its install, so a tool without one is incomplete. The receipt
+        has the installed version after the last @ of its source ID, such as pkg:npm/prettier@3.10.1.
+
+    .PARAMETER MasonPath
+        Mason's folder, stdpath('data')\mason.
+
+    .PARAMETER Tool
+        The pinned tools (Get-MasonPin).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $MasonPath,
+        [Parameter(Mandatory)] [object[]] $Tool
+    )
+
+    foreach ($item in $Tool) {
+        $found = $null
+        $receipt = Read-MasonFile -Path (Join-Path $MasonPath "packages\$($item.Name)\mason-receipt.json")
+        if ($receipt -and $receipt.PSObject.Properties['source'] -and $receipt.source.PSObject.Properties['id'] -and
+            $receipt.source.id -match '@([^@?#]+)(?:[?#].*)?$') {
+            $found = [uri]::UnescapeDataString($Matches[1])
+        }
+        if ($found -cne $item.Version) {
+            [pscustomobject] @{ Name = $item.Name; Version = $item.Version; Found = $found }
+        }
+    }
+}
+
+function Install-MasonTools {
+    <#
+    .SYNOPSIS
+        Downloads the pinned Mason registry, installs every Mason tool at its pinned version, and verifies both (FR-20,
+        ADR-009). Returns Status (Unchanged, Installed, or WouldInstall with -WhatIf) and Tools (the names that were
+        missing or at another version).
+
+    .DESCRIPTION
+        Installs only the tools that need it. The configuration turns off Mason's own registry refresh, so the registry
+        is downloaded with MasonUpdate, which gets the pinned version.
+
+        --force replaces what a stopped install leaves behind: a lock file and command links, which make Mason refuse
+        the tool. It is safe because no other Neovim is running (FR-34). It also skips Mason's check that the version
+        exists; a version that does not exist then fails to download. --quiet leaves only the reason for a failure in
+        the output.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+
+    .PARAMETER PinPath
+        The release's pins. Default: config\lua\config\pins.lua next to this module.
+
+    .PARAMETER TimeoutSeconds
+        How long Neovim may take.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '',
+        Justification = 'The name is given in ARCHITECTURE.md (Components); it installs the whole set of tools.')]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath,
+        [string] $PinPath = (Join-Path $PSScriptRoot 'config\lua\config\pins.lua'),
+        [ValidateRange(1, 86400)] [int] $TimeoutSeconds = 900
+    )
+
+    $pins = Get-MasonPin -Path $PinPath
+    $masonPath = Join-Path $DataPath 'mason'
+    $outdated = @(Get-OutdatedMasonTool -MasonPath $masonPath -Tool $pins.Tools)
+    $result = [pscustomobject] @{
+        Status = 'Unchanged'
+        Tools  = @($outdated | ForEach-Object { $_.Name })
+    }
+    if ($outdated.Count -eq 0 -and (Test-MasonRegistry -MasonPath $masonPath -Registry $pins.Registry)) {
+        return $result
+    }
+    $packages = @($outdated | ForEach-Object { "$($_.Name)@$($_.Version)" })
+    $target = if ($packages) { $packages -join ', ' } else { "Mason registry $($pins.Registry.Version)" }
+    if (-not $PSCmdlet.ShouldProcess($target, 'Install with Mason')) {
+        $result.Status = 'WouldInstall'
+        return $result
+    }
+
+    $arguments = @('+MasonUpdate')
+    if ($packages) {
+        Write-BootstrapMessage "Installing $($packages.Count) Mason tool(s). This can take a few minutes."
+        $arguments += "+MasonInstall --force --quiet $($packages -join ' ')"
+    }
+    else {
+        Write-BootstrapMessage 'Downloading the Mason registry.'
+    }
+    $run = Invoke-NeovimInstall -ArgumentList ($arguments + '+qa!') -TimeoutSeconds $TimeoutSeconds
+
+    if (-not (Test-MasonRegistry -MasonPath $masonPath -Registry $pins.Registry)) {
+        throw "The Mason registry is not at its pinned version $($pins.Registry.Version).$(Get-NeovimReport -Run $run)"
+    }
+    $outdated = @(Get-OutdatedMasonTool -MasonPath $masonPath -Tool $pins.Tools)
+    if ($outdated.Count -gt 0) {
+        $problems = foreach ($tool in $outdated) {
+            $found = if ($tool.Found) { "found $($tool.Found)" } else { 'missing' }
+            "$($tool.Name) ($found, pinned $($tool.Version))"
+        }
+        throw "Mason tools are not at their pinned versions: $($problems -join '; ').$(Get-NeovimReport -Run $run)"
+    }
+    $result.Status = 'Installed'
     return $result
 }
 
