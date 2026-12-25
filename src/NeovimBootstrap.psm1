@@ -1711,6 +1711,204 @@ function Install-MasonTools {
     return $result
 }
 
+function Get-TreeSitterParserPin {
+    <#
+    .SYNOPSIS
+        Returns the names of the pinned tree-sitter parsers from pins.lua. Reads only.
+
+    .DESCRIPTION
+        Reads the file line by line, without running Lua, in the format that validation enforces.
+
+    .PARAMETER Path
+        The pins.lua file.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $names = New-Object System.Collections.Generic.List[string]
+    $inParsers = $false
+    foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+        if (-not $inParsers) {
+            $inParsers = $line -ceq '  treesitter_parsers = {'
+        }
+        elseif ($line -cmatch "^    '([a-z0-9_]+)',$") {
+            $names.Add($Matches[1])
+        }
+        elseif ($line -ceq '  },') {
+            $inParsers = $false
+        }
+        elseif ($line -match '\S') {
+            throw "$Path has a tree-sitter parser in an unknown format: $($line.Trim())"
+        }
+    }
+    if ($names.Count -eq 0) {
+        throw "$Path does not list tree-sitter parsers (pins.lua)."
+    }
+    return $names.ToArray()
+}
+
+function Get-TreeSitterParserRevision {
+    <#
+    .SYNOPSIS
+        Returns a hashtable with the revision of each named parser, or nothing if nvim-treesitter is not installed.
+        Reads only.
+
+    .DESCRIPTION
+        The revisions are in the parser list of nvim-treesitter, whose commit is locked, so they are pinned with it
+        (PLUGINS.md). The list is read line by line, without running Lua.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+
+    .PARAMETER Name
+        The parsers.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath,
+        [Parameter(Mandatory)] [string[]] $Name
+    )
+
+    $path = Join-Path $DataPath 'lazy\nvim-treesitter\lua\nvim-treesitter\parsers.lua'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return
+    }
+    $revisions = @{}
+    $parser = ''
+    foreach ($line in [System.IO.File]::ReadAllLines($path)) {
+        if ($line -cmatch '^  (\w+) = \{$') {
+            $parser = $Matches[1]
+        }
+        elseif ($line -cmatch "^      revision = '([^']+)',$" -and $parser -cin $Name) {
+            $revisions[$parser] = $Matches[1]
+        }
+    }
+    $unknown = @($Name | Where-Object { -not $revisions.ContainsKey($_) })
+    if ($unknown) {
+        throw "$path has no revision for: $($unknown -join ', ')."
+    }
+    return $revisions
+}
+
+function Test-TreeSitterParser {
+    <#
+    .SYNOPSIS
+        Returns $true when a parser is completely installed at its revision. Reads only.
+
+    .DESCRIPTION
+        nvim-treesitter writes the library, then the revision, then the link to the queries, so an interrupted install
+        lacks one of them.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+
+    .PARAMETER Name
+        The parser.
+
+    .PARAMETER Revision
+        The revision it must have (Get-TreeSitterParserRevision).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath,
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [string] $Revision
+    )
+
+    $site = Join-Path $DataPath 'site'
+    $library = Join-Path $site "parser\$Name.so"
+    $revisionPath = Join-Path $site "parser-info\$Name.revision"
+    foreach ($path in $library, $revisionPath, (Join-Path $site "queries\$Name\highlights.scm")) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            return $false
+        }
+    }
+    return ((Get-Item -LiteralPath $library).Length -gt 0 -and
+        [System.IO.File]::ReadAllText($revisionPath).Trim() -ceq $Revision)
+}
+
+function Install-TreeSitterParsers {
+    <#
+    .SYNOPSIS
+        Downloads and builds every pinned tree-sitter parser with nvim-treesitter, and verifies each one (FR-50).
+        Returns Status (Unchanged, Installed, or WouldInstall with -WhatIf) and Parsers (the names that were missing,
+        incomplete, or at another revision).
+
+    .DESCRIPTION
+        nvim-treesitter must be installed first (Invoke-PluginRestore). Only the parsers that need it are named, and
+        they are installed with force, because nvim-treesitter takes a parser that has only a library or only queries
+        for installed. nvim-treesitter adds the parsers that a named one requires, such as hcl for terraform.
+
+        tree-sitter-cli does not find Zig by itself, so CC names zig-cc.cmd for this one start (ADR-014;
+        COMPATIBILITY.md, known issue 6). The user's own CC is put back afterwards.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+
+    .PARAMETER PinPath
+        The release's pins. Default: config\lua\config\pins.lua next to this module.
+
+    .PARAMETER TimeoutSeconds
+        How long Neovim may take.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '',
+        Justification = 'The name is given in ARCHITECTURE.md (Components); it installs the whole set of parsers.')]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath,
+        [string] $PinPath = (Join-Path $PSScriptRoot 'config\lua\config\pins.lua'),
+        [ValidateRange(10, 86400)] [int] $TimeoutSeconds = 900
+    )
+
+    $names = @(Get-TreeSitterParserPin -Path $PinPath)
+    $revisions = Get-TreeSitterParserRevision -DataPath $DataPath -Name $names
+    $getOutdated = {
+        @($names | Where-Object {
+                -not $revisions -or -not (Test-TreeSitterParser -DataPath $DataPath -Name $_ -Revision $revisions[$_])
+            })
+    }
+    $outdated = @(& $getOutdated)
+    $result = [pscustomobject] @{ Status = 'Unchanged'; Parsers = $outdated }
+    if ($outdated.Count -eq 0) {
+        return $result
+    }
+    if (-not $PSCmdlet.ShouldProcess($outdated -join ', ', 'Build tree-sitter parser')) {
+        $result.Status = 'WouldInstall'
+        return $result
+    }
+    if (-not $revisions) {
+        throw "nvim-treesitter is not installed in $DataPath, so no tree-sitter parser can be built."
+    }
+
+    Write-BootstrapMessage "Building $($outdated.Count) tree-sitter parser(s). This can take a few minutes."
+    # Neovim's own time limit is a little shorter than the wrapper's, so that Neovim can report what happened.
+    $command = "+lua require('nvim-treesitter').install({{ '{0}' }}, {{ force = true }}):wait({1})" -f
+        ($outdated -join "', '"), (($TimeoutSeconds - 5) * 1000)
+    $originalCompiler = $env:CC
+    $env:CC = Join-Path $PSScriptRoot 'zig-cc.cmd'
+    try {
+        $run = Invoke-NeovimInstall -ArgumentList $command, '+qa!' -TimeoutSeconds $TimeoutSeconds
+    }
+    finally {
+        $env:CC = $originalCompiler
+    }
+
+    $outdated = @(& $getOutdated)
+    if ($outdated.Count -gt 0) {
+        # nvim-treesitter also writes its progress to the error output, which would hide the reason.
+        $run.ErrorOutput = @($run.ErrorOutput | Where-Object { $_ -notmatch '^\[nvim-treesitter[^\]]*\]: ' })
+        throw "Tree-sitter parsers are not installed: $($outdated -join ', ').$(Get-NeovimReport -Run $run)"
+    }
+    $result.Status = 'Installed'
+    return $result
+}
+
 # --- Installation ---------------------------------------------------------------------------------------------------
 # Steps 1-3 (ARCHITECTURE.md, Execution flow). Every install goes through ShouldProcess.
 
