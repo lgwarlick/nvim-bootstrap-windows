@@ -25,7 +25,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-014](#adr-014-c-compiler-zig) | C compiler: Zig | Proposed |
 | [ADR-015](#adr-015-archive-tools-for-mason) | Archive tools for Mason | Proposed |
 | [ADR-016](#adr-016-backup-location) | Backup location | Accepted |
-| [ADR-017](#adr-017-powershell-7-for-the-powershell-language-server) | PowerShell 7 for the PowerShell language server | Accepted |
+| [ADR-017](#adr-017-powershell-7-for-the-powershell-language-server) | PowerShell 7 for the PowerShell language server | Superseded by ADR-029 |
 | [ADR-018](#adr-018-pins-are-data-files-validated-against-documents) | Pins are data files, validated against documents | Accepted |
 | [ADR-019](#adr-019-neovim-configuration-split-into-lua-modules) | Neovim configuration split into Lua modules | Accepted |
 | [ADR-020](#adr-020-rollback-scope-and-method) | Rollback scope and method | Superseded by ADR-028 |
@@ -37,6 +37,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-026](#adr-026-github-actions-checks-pull-requests) | GitHub Actions checks pull requests | Accepted |
 | [ADR-027](#adr-027-psscriptanalyzer-for-powershell-static-analysis) | PSScriptAnalyzer for PowerShell static analysis | Accepted |
 | [ADR-028](#adr-028-rollback-scope-and-method-revised) | Rollback scope and method (revised) | Accepted |
+| [ADR-029](#adr-029-windows-powershell-51-for-the-powershell-language-server) | Windows PowerShell 5.1 for the PowerShell language server | Accepted |
 
 ---
 
@@ -109,8 +110,8 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   approved scope."
 - **Decision:**
   - **Tier A — release-owned, exact version:** Neovim, tree-sitter-cli, Mason registry and Mason tools.
-  - **Tier B — shared, tested minimum:** Git, Node.js, Python, PowerShell 7 (ADR-017), Terraform CLI, 7-Zip,
-    C compiler. If missing,
+  - **Tier B — shared, tested minimum:** Git, Node.js, Python, PowerShell 7 (ADR-017; removed by
+    ADR-029), Terraform CLI, 7-Zip, C compiler. If missing,
     install the release's tested version via WinGet. If present at or above the minimum, leave unchanged. If below
     the minimum, stop (FR-22).
 - **Consequences:** Fresh installs are reproducible; existing machines may run newer Tier B versions than were
@@ -208,7 +209,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 
 ## ADR-017: PowerShell 7 for the PowerShell language server
 
-- **Status:** Accepted (2026-11-25)
+- **Status:** Superseded by [ADR-029](#adr-029-windows-powershell-51-for-the-powershell-language-server) (2026-12-25).
 - **Context:** nvim-lspconfig starts PowerShell Editor Services with `pwsh` (PowerShell 7) by default. PowerShell
   Editor Services v4.7.0 targets supported PowerShell 7 releases and supports Windows PowerShell 5.1 only on a
   best-effort basis; running it under 5.1 also needs an execution policy override. The reference test device has
@@ -431,3 +432,24 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Consequences:** As ADR-020, and a failed backup leaves no empty folder behind, so the newest backup folder is
   always a real backup. Rejected: a new manifest status such as "moved back" (the empty folder stays, and every
   reader of backups must skip it); removing the folder when moving back failed (it may hold the user's only copy).
+
+## ADR-029: Windows PowerShell 5.1 for the PowerShell language server
+
+- **Status:** Accepted (2026-12-25). Supersedes [ADR-017](#adr-017-powershell-7-for-the-powershell-language-server).
+  Decided in issue #132.
+- **Context:** WinGet installs PowerShell 7.7.0 only as an MSIX package, which provides `pwsh` as an App Execution
+  Alias. Detection ignores aliases (COMPATIBILITY.md, known issue 2), so an install would end with "not found".
+  Accepting the alias is not enough: nvim-lspconfig also refuses to start the server through it. Nothing else in the
+  release uses PowerShell 7. On the reference test device, PowerShell Editor Services v4.7.0 starts, completes,
+  lints, and formats on Windows PowerShell 5.1.
+- **Decision:**
+  - The PowerShell language server runs on Windows PowerShell 5.1, which is part of Windows 11. PowerShell 7 is no
+    longer a dependency.
+  - `lua/plugins/lsp.lua` starts the server with its own command, because nvim-lspconfig's cannot set the execution
+    policy. `-ExecutionPolicy Bypass` applies to that process only; no setting on the machine changes.
+- **Consequences:** One less program to install. Scripts are checked as 5.1, so syntax that only PowerShell 7 has is
+  reported as an error, also in scripts written for PowerShell 7 (this answers #114). PowerShell Editor Services
+  supports 5.1 only on a best-effort basis, so each release that changes its pin must prove it still works; a test
+  does. An execution policy set by Group Policy takes precedence and can block the server. Rejected: accepting the
+  `pwsh` alias (needs a custom command as well, and an exception in detection); pinning a 7.6 release that still has
+  an MSI (newer versions do not); dropping PowerShell as a language.

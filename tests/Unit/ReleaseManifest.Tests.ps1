@@ -68,7 +68,7 @@ Describe 'Get-ReleaseManifest' {
         It 'lists every Tier B dependency in COMPATIBILITY.md, each with a command name' {
             $ids = @($manifest.Dependencies | ForEach-Object { $_.WinGetId } | Sort-Object)
 
-            $ids -join ',' | Should -Be (@('7zip.7zip', 'Git.Git', 'Hashicorp.Terraform', 'Microsoft.PowerShell',
+            $ids -join ',' | Should -Be (@('7zip.7zip', 'Git.Git', 'Hashicorp.Terraform',
                     'OpenJS.NodeJS.LTS', 'Python.Python.3.14', 'zig.zig') -join ',')
             foreach ($dependency in $manifest.Dependencies) {
                 $dependency.Command | Should -Not -BeNullOrEmpty

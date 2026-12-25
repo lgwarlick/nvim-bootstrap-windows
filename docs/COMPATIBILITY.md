@@ -37,13 +37,12 @@ unchanged. If below the minimum, the bootstrapper stops (FR-21, FR-22).
 | Git | `Git.Git` | 2.19.0 | 2.56.1 | lazy.nvim (partial clone support); also used by mason.nvim, blink.cmp, gitsigns.nvim |
 | Node.js | `OpenJS.NodeJS.LTS` | 22.13.0 | 26.13.1 | yaml-language-server 2.0.0 (`engines.node`); prettier 3.10.1 needs only ≥ 14 |
 | Python | `Python.Python.3.14` | 3.10 | 3.14.10 | yamllint 1.38.0 (`requires_python`) |
-| PowerShell 7 | `Microsoft.PowerShell` | 7.6.0 | 7.7.0 | PowerShell Editor Services runs on supported PowerShell 7 releases; 7.4 left support in November 2026 |
 | Terraform CLI | `Hashicorp.Terraform` | 1.0.0 | 1.17.2 | Used for `terraform fmt`; no pinned tool states a minimum, so 1.0.0 (first release with Terraform's language stability guarantees) |
 | 7-Zip | `7zip.7zip` | None (any version) | 26.06 | Archiver required by mason.nvim on Windows; no minimum documented |
 | Zig (C compiler) | `zig.zig` | 0.17.1 | 0.17.1 | Proposed in ADR-014; minimum equals tested until proven otherwise |
 
-PowerShell 7 is used **only** to run the PowerShell language server inside Neovim. The bootstrapper itself always
-runs on Windows PowerShell 5.1.
+PowerShell 7 is not needed. The bootstrapper and the PowerShell language server inside Neovim both run on Windows
+PowerShell 5.1 (ADR-029).
 
 ## Built into Windows 11
 
@@ -53,7 +52,7 @@ Used as-is; never installed or replaced by the bootstrapper.
 |---|---|---|
 | `curl.exe` | nvim-treesitter, mason.nvim, blink.cmp | In Windows PowerShell 5.1, `curl` is an alias for `Invoke-WebRequest`; code must call `curl.exe` explicitly. |
 | `tar.exe` | nvim-treesitter, mason.nvim | Windows ships bsdtar (3.8.9 on the test device); mason.nvim documents GNU tar. See ADR-015. |
-| Windows PowerShell 5.1 | Bootstrapper | — |
+| Windows PowerShell 5.1 | Bootstrapper, PowerShell language server | The editor checks every PowerShell script as 5.1: syntax that only PowerShell 7 has is reported as an error (ADR-029). |
 
 ## Development tools
 

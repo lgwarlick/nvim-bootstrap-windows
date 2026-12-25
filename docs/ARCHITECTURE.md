@@ -220,8 +220,8 @@ started by `lua/config/lazy.lua`. Deployment and backup treat `src/config/` as o
 - lazy.nvim settings: update checker disabled, luarocks support disabled, lockfile kept in the config directory.
 - Language servers are configured with Neovim's built-in `vim.lsp.config` / `vim.lsp.enable`; the deprecated
   `require('lspconfig').<server>.setup()` style is not used.
-- The PowerShell language server runs on PowerShell 7 (`pwsh`), using the Mason-installed PowerShell Editor
-  Services bundle (ADR-017).
+- The PowerShell language server runs on Windows PowerShell 5.1 (`powershell.exe`), using the Mason-installed
+  PowerShell Editor Services bundle. Its execution policy is set for that process only (ADR-029).
 - **The bootstrapper is the only installer.** Plugins, Mason tools, and parsers are installed during step 7 in
   headless Neovim. Opening the editor normally never downloads or updates anything.
 - **lazy.nvim itself is cloned only by the bootstrapper.** `lua/config/lazy.lua` clones it only when the

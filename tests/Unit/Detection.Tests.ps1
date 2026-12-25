@@ -99,7 +99,6 @@ Describe 'Get-ExecutableVersion' {
     }
 
     It 'runs <Command> with "<Arguments>" and reads <Expected> from "<Line>"' -ForEach @(
-        @{ Command = 'pwsh'; Arguments = '--version'; Line = 'PowerShell 7.7.0'; Expected = '7.7.0' }
         @{ Command = 'zig'; Arguments = 'version'; Line = '0.17.1'; Expected = '0.17.1' }
         @{ Command = '7z'; Arguments = ''; Line = '7-Zip 26.06 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-06-01'; Expected = '26.6' }
     ) {
