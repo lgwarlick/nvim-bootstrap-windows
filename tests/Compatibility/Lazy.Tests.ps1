@@ -132,6 +132,20 @@ io.stdout:write(vim.json.encode(result))
         Exit-TestSandbox -Sandbox $sandbox
     }
 
+    Context 'the compiled Lua cache' {
+        It 'is written inside the sandbox and not to the real cache folder' {
+            # Cache files are named after the full path of their source, so a file of this run contains the name of
+            # its TestDrive. Files of other Neovim processes are ignored.
+            $runFiles = "*$(Split-Path -Leaf $TestDrive)*"
+            $realCache = Join-Path ([System.IO.Path]::GetTempPath()) 'nvim\luac'
+            $realFiles = if (Test-Path -LiteralPath $realCache) { Get-ChildItem -LiteralPath $realCache -Filter $runFiles }
+
+            @($realFiles) | Should -BeNullOrEmpty
+            @(Get-ChildItem -Path (Join-Path $env:XDG_CACHE_HOME 'nvim\luac') -Filter $runFiles -ErrorAction SilentlyContinue).Count |
+                Should -BeGreaterThan 0
+        }
+    }
+
     Context 'a normal start without lazy.nvim' {
         It 'downloads nothing' {
             $lazyRootAfterNormalStart | Should -BeFalse

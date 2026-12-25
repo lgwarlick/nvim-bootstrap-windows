@@ -49,9 +49,40 @@ Describe 'Enter-TestSandbox and Exit-TestSandbox' {
         Test-Path -LiteralPath $value -PathType Container | Should -BeTrue
     }
 
+    It 'points XDG_CACHE_HOME at an existing folder inside the sandbox, through the short name of TestDrive' {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $shortTestDrive = (New-Object -ComObject Scripting.FileSystemObject).GetFolder([string] $TestDrive).ShortPath
+
+        $env:XDG_CACHE_HOME | Should -Be (Join-Path $shortTestDrive "$(Split-Path -Leaf $sandbox.Root)\c")
+        Test-Path -LiteralPath $env:XDG_CACHE_HOME -PathType Container | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $sandbox.Root 'c') -PathType Container | Should -BeTrue
+    }
+
+    It 'gives each sandbox in one TestDrive its own folder' {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $firstRoot = $sandbox.Root
+        Exit-TestSandbox -Sandbox $sandbox
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+
+        $sandbox.Root | Should -Not -Be $firstRoot
+    }
+
+    It 'removes the cache folder on exit, with the files in it, and nothing else' {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $root = $sandbox.Root
+        $luacPath = Join-Path $root 'c\nvim\luac'
+        New-Item -ItemType Directory -Path $luacPath | Out-Null
+        # Longer than 260 characters in total, as Neovim's cache files can be by their long path.
+        [System.IO.File]::WriteAllText("\\?\$luacPath\$('n' * 240)", 'cache')
+        Exit-TestSandbox -Sandbox $sandbox
+        $sandbox = $null
+
+        Test-Path -LiteralPath (Join-Path $root 'c') | Should -BeFalse
+        (Get-ChildItem -LiteralPath $root).Name | Sort-Object | Should -Be 'd', 'l', 'x'
+    }
+
     It 'clears <Name>, which could lead Neovim out of the sandbox' -ForEach @(
         @{ Name = 'XDG_STATE_HOME' }
-        @{ Name = 'XDG_CACHE_HOME' }
         @{ Name = 'NVIM_APPNAME' }
     ) {
         $original = [Environment]::GetEnvironmentVariable($Name)
@@ -109,6 +140,7 @@ Describe 'Assert-TestSandbox' {
             @{ Name = 'LOCALAPPDATA' }
             @{ Name = 'XDG_CONFIG_HOME' }
             @{ Name = 'XDG_DATA_HOME' }
+            @{ Name = 'XDG_CACHE_HOME' }
         ) {
             [Environment]::SetEnvironmentVariable($Name, $realLocalAppData)
 
@@ -119,6 +151,7 @@ Describe 'Assert-TestSandbox' {
             @{ Name = 'LOCALAPPDATA' }
             @{ Name = 'XDG_CONFIG_HOME' }
             @{ Name = 'XDG_DATA_HOME' }
+            @{ Name = 'XDG_CACHE_HOME' }
         ) {
             [Environment]::SetEnvironmentVariable($Name, $null)
 
@@ -127,7 +160,6 @@ Describe 'Assert-TestSandbox' {
 
         It 'fails when <Name> is set again' -ForEach @(
             @{ Name = 'XDG_STATE_HOME' }
-            @{ Name = 'XDG_CACHE_HOME' }
             @{ Name = 'NVIM_APPNAME' }
         ) {
             [Environment]::SetEnvironmentVariable($Name, 'outside')
@@ -137,6 +169,13 @@ Describe 'Assert-TestSandbox' {
 
         It 'fails for an extra path in the real user profile' {
             { Assert-TestSandbox -TestDrivePath $TestDrive -Path (Join-Path $realLocalAppData 'nvim') } |
+                Should -Throw '*isolation guard*'
+        }
+
+        It 'fails for a path that leaves TestDrive through .. after its short name' {
+            $shortTestDrive = Split-Path -Parent (Split-Path -Parent $env:XDG_CACHE_HOME)
+
+            { Assert-TestSandbox -TestDrivePath $TestDrive -Path "$shortTestDrive\..\nvim" } |
                 Should -Throw '*isolation guard*'
         }
 

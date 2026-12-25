@@ -5,16 +5,23 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Variables pointed into the sandbox, and the sandbox folder each one uses.
+# Variables pointed into the sandbox, and the sandbox folder each one uses. The names are short because Neovim names
+# each compiled Lua file in its cache after the full path of the source, and fails when the cache file's own path
+# passes the Windows limit of 260 characters.
 $script:RedirectedVariables = [ordered] @{
-    LOCALAPPDATA    = 'LocalAppData'
-    XDG_CONFIG_HOME = 'XdgConfig'
-    XDG_DATA_HOME   = 'XdgData'
+    LOCALAPPDATA    = 'l'
+    XDG_CONFIG_HOME = 'x'
+    XDG_DATA_HOME   = 'd'
 }
 
 # Variables removed in the sandbox. Neovim falls back to LOCALAPPDATA or its default name without them, so a value set
 # on the developer's machine cannot lead it out of the sandbox.
-$script:ClearedVariables = @('XDG_STATE_HOME', 'XDG_CACHE_HOME', 'NVIM_APPNAME')
+$script:ClearedVariables = @('XDG_STATE_HOME', 'NVIM_APPNAME')
+
+# Neovim's cache folder is %TEMP%\nvim without this variable. To stay below the same limit, the variable names the
+# sandbox's cache folder through TestDrive's short (8.3) name.
+$script:CacheVariable = 'XDG_CACHE_HOME'
+$script:CacheFolder = 'c'
 
 function Import-ModuleUnderTest {
     <#
@@ -27,6 +34,13 @@ function Import-ModuleUnderTest {
     $manifestPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\NeovimBootstrap.psd1'
     # -Global: without it, the module would be visible only inside this helper module.
     Import-Module -Name $manifestPath -Force -Global
+}
+
+function Get-ShortFolderPath {
+    # Returns the short (8.3) path of an existing folder, or its normal path on a drive without short names.
+    param([Parameter(Mandatory)] [string] $Path)
+
+    (New-Object -ComObject Scripting.FileSystemObject).GetFolder($Path).ShortPath
 }
 
 function Assert-PathInside {
@@ -43,6 +57,13 @@ function Assert-PathInside {
 
     $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
     $fullPath = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    # The short name of Root is the same folder, so a path below it is compared by Root's full name.
+    if (Test-Path -LiteralPath $fullRoot -PathType Container) {
+        $shortRoot = Get-ShortFolderPath -Path $fullRoot
+        if ($fullPath.StartsWith("$shortRoot\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $fullPath = $fullRoot + $fullPath.Substring($shortRoot.Length)
+        }
+    }
     if (-not $fullPath.StartsWith("$fullRoot\", [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Test isolation guard: $Label resolves to '$fullPath', which is outside '$fullRoot'."
     }
@@ -83,7 +104,7 @@ function Assert-TestSandbox {
 
     Assert-PathInside -Root ([System.IO.Path]::GetTempPath()) -Path $TestDrivePath -Label 'TestDrive'
 
-    foreach ($name in $script:RedirectedVariables.Keys) {
+    foreach ($name in @($script:RedirectedVariables.Keys) + $script:CacheVariable) {
         $value = [string] [Environment]::GetEnvironmentVariable($name)
         Assert-PathInside -Root $TestDrivePath -Path $value -Label $name
     }
@@ -117,9 +138,13 @@ function Enter-TestSandbox {
     # Checked before anything is created or changed.
     Assert-PathInside -Root ([System.IO.Path]::GetTempPath()) -Path $TestDrivePath -Label 'TestDrive'
 
-    $root = Join-Path $TestDrivePath ('sandbox-' + [guid]::NewGuid().ToString('N'))
+    # The first unused number: 1, 2, and so on.
+    $number = 1
+    while (Test-Path -LiteralPath (Join-Path $TestDrivePath $number)) { $number++ }
+    $root = Join-Path $TestDrivePath $number
+    $cachePath = Join-Path (Get-ShortFolderPath -Path $TestDrivePath) "$number\$script:CacheFolder"
     $original = @{}
-    foreach ($name in @($script:RedirectedVariables.Keys) + $script:ClearedVariables) {
+    foreach ($name in @($script:RedirectedVariables.Keys) + $script:CacheVariable + $script:ClearedVariables) {
         $original[$name] = [Environment]::GetEnvironmentVariable($name)
     }
     $sandbox = [pscustomobject] @{ Root = $root; OriginalEnvironment = $original }
@@ -130,6 +155,8 @@ function Enter-TestSandbox {
             New-Item -ItemType Directory -Path $folder | Out-Null
             [Environment]::SetEnvironmentVariable($name, $folder)
         }
+        New-Item -ItemType Directory -Path $cachePath | Out-Null
+        [Environment]::SetEnvironmentVariable($script:CacheVariable, $cachePath)
         foreach ($name in $script:ClearedVariables) {
             [Environment]::SetEnvironmentVariable($name, $null)
         }
@@ -146,7 +173,11 @@ function Enter-TestSandbox {
 function Exit-TestSandbox {
     <#
     .SYNOPSIS
-        Restores the environment saved by Enter-TestSandbox. Pester removes the folder with TestDrive.
+        Restores the environment saved by Enter-TestSandbox and removes the sandbox's cache folder.
+
+    .DESCRIPTION
+        Pester removes the rest with TestDrive. It cannot delete the cache: by the long path of TestDrive, some cache
+        files pass 260 characters. The prefix \\?\ used here turns that limit off.
     #>
     [CmdletBinding()]
     param(
@@ -155,6 +186,11 @@ function Exit-TestSandbox {
 
     foreach ($name in $Sandbox.OriginalEnvironment.Keys) {
         [Environment]::SetEnvironmentVariable($name, $Sandbox.OriginalEnvironment[$name])
+    }
+    $cachePath = Join-Path $Sandbox.Root $script:CacheFolder
+    if (Test-Path -LiteralPath $cachePath) {
+        Assert-PathInside -Root $Sandbox.Root -Path $cachePath -Label 'the cache folder'
+        [System.IO.Directory]::Delete("\\?\$cachePath", $true)
     }
 }
 

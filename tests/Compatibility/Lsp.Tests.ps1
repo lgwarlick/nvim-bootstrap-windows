@@ -42,10 +42,6 @@ AfterAll {
 Describe 'lua/plugins/lsp.lua' {
     BeforeAll {
         $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
-        # Neovim caches compiled Lua in a file named after the full path of its source. With the data folder deep in
-        # the sandbox, Mason's longest names pass the Windows limit of 260 characters, so a shorter folder is used.
-        $env:XDG_DATA_HOME = Join-Path $TestDrive 'd'
-        New-Item -ItemType Directory -Path $env:XDG_DATA_HOME | Out-Null
         Assert-TestSandbox -TestDrivePath $TestDrive
         $originalPath = $env:PATH
 
