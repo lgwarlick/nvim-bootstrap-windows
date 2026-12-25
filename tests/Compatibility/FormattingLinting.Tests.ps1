@@ -42,10 +42,6 @@ AfterAll {
 Describe 'lua/plugins/formatting.lua and lua/plugins/linting.lua' {
     BeforeAll {
         $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
-        # Neovim caches compiled Lua in a file named after the full path of its source, which must stay below the
-        # Windows limit of 260 characters, so the data folder is near the top of TestDrive.
-        $env:XDG_DATA_HOME = Join-Path $TestDrive 'd'
-        New-Item -ItemType Directory -Path $env:XDG_DATA_HOME | Out-Null
         Assert-TestSandbox -TestDrivePath $TestDrive
         $originalPath = $env:PATH
 

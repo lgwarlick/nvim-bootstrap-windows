@@ -65,8 +65,8 @@ Each runs headless Neovim through `Invoke-NeovimHeadless` with an explicit timeo
 
 ### Release compatibility check (`tests/Compatibility/`)
 - Automate the check defined in COMPATIBILITY.md, run through `scripts/Invoke-Tests.ps1 -Suite Compatibility`.
-- Runs in an isolated profile: `LOCALAPPDATA`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` point into a temporary folder;
-  the real configuration and data are never touched.
+- Runs in an isolated profile: `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_CACHE_HOME` point into a
+  temporary folder; the real configuration, data, and cache are never touched.
 - Uses fixture files in `tests/Fixtures/`: a PowerShell, a Terraform, and a YAML file, each with a deliberately
   misformatted version and one with a planted lint problem.
 - Produces a readable report (one line per check) used as completion and release evidence.
