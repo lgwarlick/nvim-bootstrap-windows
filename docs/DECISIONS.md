@@ -124,7 +124,8 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   - `src/config/lazy-lock.json` is the file lazy.nvim enforces; PLUGINS.md records the same commits for review,
     and a validation check confirms they match.
   - The bootstrapper runs `Lazy! restore` only — never `update` or `sync` — and disables lazy.nvim's update
-    checker. lazy.nvim's own initial clone checks out its locked commit.
+    checker. lazy.nvim's own initial clone checks out its locked commit. In bootstrapper runs, lazy.nvim's startup
+    step installs missing plugins at their locked commits, because `restore` skips them.
   - Optional plugin dependencies are excluded unless approved (`nvim-web-devicons` and `friendly-snippets` are not
     approved).
 - **Consequences:** Plugin commits are listed in two files; the validation check keeps them from drifting.
