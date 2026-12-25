@@ -6,6 +6,7 @@ local format_on_save = {
   ps1 = true,
   terraform = true,
   ['terraform-vars'] = true,
+  hcl = true,
   yaml = true,
 }
 
@@ -18,6 +19,8 @@ return {
       formatters_by_ft = {
         terraform = { 'terraform_fmt' },
         ['terraform-vars'] = { 'terraform_fmt' },
+        -- .hcl files, such as those of Terragrunt, Packer, or Nomad. terraform fmt formats any HCL file.
+        hcl = { 'terraform_fmt' },
         yaml = { 'prettier' },
       },
       -- A file type with no formatter listed is formatted by its language server.

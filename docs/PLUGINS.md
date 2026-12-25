@@ -79,7 +79,8 @@ Mason installs the latest tool versions unless pinned, so both the registry and 
 | `tflint` | Linter | Terraform | `v0.66.0` | — |
 | `yamllint` | Linter | YAML | `1.38.0` | Python |
 
-Terraform formatting uses `terraform fmt` from the Terraform CLI, which is a WinGet program, not a Mason package.
+Terraform formatting, including `.hcl` files, uses `terraform fmt` from the Terraform CLI, which is a WinGet program,
+not a Mason package.
 
 ## Tree-sitter parsers
 
