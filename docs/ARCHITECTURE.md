@@ -252,8 +252,9 @@ Approved 2026-11-25. Everything not listed keeps Neovim's default.
 |---|---|
 | `<leader>e` | Toggle the file explorer (neo-tree) |
 | `<leader>f` | Format the current buffer |
+| `[c` / `]c` | Go to the previous / next Git change (gitsigns.nvim); in a diff window, the previous / next difference, as built in |
 | Neovim built-ins | Language server actions use Neovim 0.12 defaults: `K` hover, `grn` rename, `gra` code action, `grr` references, `gri` implementation, `[d` / `]d` diagnostics. No custom mappings duplicate them. |
-| Plugin defaults | blink.cmp `default` keymap preset; gitsigns.nvim default hunk navigation (`[c` / `]c`) |
+| Plugin defaults | blink.cmp `default` keymap preset |
 
 ## Testing approach
 
