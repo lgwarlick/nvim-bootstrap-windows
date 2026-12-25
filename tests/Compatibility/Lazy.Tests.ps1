@@ -74,6 +74,7 @@ if result.started then
   result.local_spec = options.local_spec
   result.lockfile = options.lockfile
   result.plugins = vim.tbl_keys(config.plugins)
+  result.disabled = vim.tbl_keys(config.spec.disabled)
   result.problems = #config.spec.notifs
   result.private_glyphs = {}
   local function check(name, value)
@@ -181,9 +182,9 @@ io.stdout:write(vim.json.encode(result))
     }
 
     Context 'a normal start with lazy.nvim' {
-        It 'starts lazy.nvim with no errors or messages' {
+        It 'starts lazy.nvim with no errors, and says that the plugin is missing' {
             $startedRun.ExitCode | Should -Be 0
-            $startedRun.ErrorOutput -join "`n" | Should -BeNullOrEmpty
+            @($startedRun.ErrorOutput | Where-Object { $_ }) | Should -Be '1 plugin is missing. Run the bootstrapper again.'
             $started.errmsg | Should -BeNullOrEmpty
             $started.problems | Should -Be 0
             $started.started | Should -BeTrue
@@ -204,8 +205,9 @@ io.stdout:write(vim.json.encode(result))
             [System.IO.File]::ReadAllText($lockPath) | Should -BeExactly $lockText
         }
 
-        It 'reads the plugin files but does not install a missing plugin' {
-            $started.plugins | Should -Contain 'not-installed'
+        It 'reads the plugin files but does not install or load a missing plugin' {
+            $started.plugins | Should -Not -Contain 'not-installed'
+            $started.disabled | Should -Contain 'not-installed'
             @(Get-ChildItem -LiteralPath $lazyRoot).Name | Should -Be 'lazy.nvim'
         }
 

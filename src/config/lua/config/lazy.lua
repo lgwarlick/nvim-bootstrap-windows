@@ -53,10 +53,23 @@ vim.opt.rtp:prepend(lazy_path)
 -- lazy.nvim reports an error when it imports a folder without plugin files.
 local has_plugin_files = #vim.fn.globpath(config_path, 'lua/plugins/*.lua', true, true) > 0
 
+-- On a normal start, a plugin that is not installed is skipped instead of reported as an error, and one message says
+-- what to do. Bootstrapper runs see every plugin, so that they can install it.
+-- lazy.nvim can ask more than once for each plugin, so the missing plugins are counted by name.
+local missing_plugins = {}
+local function is_plugin_installed(plugin)
+  if vim.uv.fs_stat(plugin.dir) then
+    return true
+  end
+  missing_plugins[plugin.name] = true
+  return false
+end
+
 require('lazy').setup({
   spec = has_plugin_files and { { import = 'plugins' } } or {},
   -- Only the approved plugins: do not add plugins from a .lazy.lua file in the current folder.
   local_spec = false,
+  defaults = { cond = vim.env.NVIM_BOOTSTRAP_INSTALL ~= '1' and is_plugin_installed or nil },
   lockfile = lockfile,
   install = { missing = false },
   checker = { enabled = false },
@@ -83,3 +96,9 @@ require('lazy').setup({
     },
   },
 })
+
+local missing_count = vim.tbl_count(missing_plugins)
+if missing_count > 0 then
+  local noun = missing_count == 1 and 'plugin is' or 'plugins are'
+  vim.notify(('%d %s missing. Run the bootstrapper again.'):format(missing_count, noun), vim.log.levels.WARN)
+end
