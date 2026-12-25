@@ -127,6 +127,18 @@ To be resolved in the phase that owns them; none may be worked around silently.
    (Phase 03/06).
 5. **lazy.nvim and luarocks.** lazy.nvim enables luarocks support by default. No approved plugin needs it, so it
    must be disabled to keep health checks clean (Phase 05).
+6. **tree-sitter-cli does not find Zig.** tree-sitter-cli chooses its compiler with the Rust `cc` crate, which on
+   Windows looks only for MSVC unless the `CC` environment variable names another compiler. Installing Zig is
+   therefore not enough (ADR-014). A way to select it for Neovim only, without changing persistent environment
+   settings, must be chosen (Phase 05), as in issue 1. Observed on the reference test device on 2026-12-25 with the
+   tested versions and one sample parser (JSON):
+   - `CC` set to `zig cc` fails: the `cc` crate adds `--target=x86_64-pc-windows-msvc`, a name Zig rejects
+     (`UnknownOperatingSystem`). Adding a `-target` option to `CC` does not help.
+   - `CC` set to the path of a small wrapper script that changes that name to `x86_64-windows-gnu` and calls `zig cc`
+     works: the parser builds, and Neovim loads it and parses with it. Candidate: set `vim.env.CC` to such a wrapper
+     inside Neovim only.
+   - Without `CC`, the build succeeds with MSVC, because this device has Visual Studio Build Tools. A successful
+     parser build here proves nothing about Zig unless the check also confirms which compiler ran.
 
 ## Open questions
 
