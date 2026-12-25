@@ -12,8 +12,9 @@ Integrate lazy.nvim, define plugin specifications, manage plugin revisions, and 
 - Phase 03 complete
 - Phase 04 complete
 - The release compatibility check needs every Tier A and Tier B program installed on the reference test device
-  (currently missing: PowerShell 7, 7-Zip, Zig, tree-sitter-cli). Installing them is a host change: the project owner
-  approves running `bootstrap.ps1` steps 0–3 for real, or installs them manually at the versions in COMPATIBILITY.md.
+  (the owner installed the missing ones, 7-Zip, Zig, and tree-sitter-cli, on 2026-12-25). Installing them is a host
+  change: the project owner approves running `bootstrap.ps1` steps 0–3 for real, or installs them manually at the
+  versions in COMPATIBILITY.md.
 
 ## Scope
 
@@ -39,7 +40,7 @@ Per area:
 
 | Area | Must provide |
 |---|---|
-| LSP | `vim.lsp.config` / `vim.lsp.enable` for powershell_es, terraformls, yamlls. Mason uses the pinned registry; nothing is installed automatically at startup. powershell_es runs on `pwsh` with the Mason-installed bundle (ADR-017). |
+| LSP | `vim.lsp.config` / `vim.lsp.enable` for powershell_es, terraformls, yamlls. Mason uses the pinned registry; nothing is installed automatically at startup. powershell_es runs on Windows PowerShell 5.1 with the Mason-installed bundle (ADR-029). |
 | Formatting | conform.nvim: PowerShell through the language server, Terraform and `.hcl` files through `terraform fmt`, YAML through prettier. Format on save, plus `<leader>f`. |
 | Linting | nvim-lint: yamllint for YAML, tflint for Terraform, on open and after save. PowerShell linting comes from the language server (PSScriptAnalyzer). |
 | Tree-sitter | nvim-treesitter `main`: highlighting enabled for the parsers in `pins.lua`; parsers are installed only by the bootstrapper. |

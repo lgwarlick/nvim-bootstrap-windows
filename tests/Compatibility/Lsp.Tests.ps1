@@ -108,7 +108,11 @@ if mason_ok then
   result.ensure_installed = #require('mason-lspconfig.settings').current.ensure_installed
 end
 if result.enabled.powershell_es then
-  result.shell = vim.lsp.config.powershell_es.shell
+  -- The command the server would be started with. Nothing is started.
+  local start = vim.lsp.rpc.start
+  vim.lsp.rpc.start = function(command) result.command = command end
+  vim.lsp.config.powershell_es.cmd({})
+  vim.lsp.rpc.start = start
   result.bundle_path = vim.lsp.config.powershell_es.bundle_path
 end
 if result.enabled.yamlls then
@@ -237,8 +241,11 @@ io.stdout:write(vim.json.encode({ success = success == true, missing = missing }
             $withTools.other_enabled | Should -BeFalse
         }
 
-        It 'runs the PowerShell server on pwsh with the bundle that Mason installed (ADR-017)' {
-            $withTools.shell | Should -Be 'pwsh'
+        It 'runs the PowerShell server on Windows PowerShell 5.1 with the bundle that Mason installed (ADR-029)' {
+            $withTools.command[0] | Should -Be 'powershell.exe'
+            $withTools.command -join ' ' | Should -BeLike '*-ExecutionPolicy Bypass*'
+            $withTools.command[-1].Replace('/', '\') |
+                Should -BeLike "*$masonPath\packages\powershell-editor-services\PowerShellEditorServices\Start-EditorServices.ps1*"
             $withTools.bundle_path.Replace('/', '\') | Should -Be (Join-Path $masonPath 'packages\powershell-editor-services')
         }
 

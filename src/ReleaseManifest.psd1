@@ -15,7 +15,6 @@
         @{ Name = 'Git'; WinGetId = 'Git.Git'; Command = 'git'; MinimumVersion = '2.19.0'; TestedVersion = '2.56.1' }
         @{ Name = 'Node.js'; WinGetId = 'OpenJS.NodeJS.LTS'; Command = 'node'; MinimumVersion = '22.13.0'; TestedVersion = '26.13.1' }
         @{ Name = 'Python'; WinGetId = 'Python.Python.3.14'; Command = 'python'; MinimumVersion = '3.10'; TestedVersion = '3.14.10' }
-        @{ Name = 'PowerShell 7'; WinGetId = 'Microsoft.PowerShell'; Command = 'pwsh'; MinimumVersion = '7.6.0'; TestedVersion = '7.7.0' }
         @{ Name = 'Terraform CLI'; WinGetId = 'Hashicorp.Terraform'; Command = 'terraform'; MinimumVersion = '1.0.0'; TestedVersion = '1.17.2' }
         @{ Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = $null; TestedVersion = '26.06' }
         @{ Name = 'Zig'; WinGetId = 'zig.zig'; Command = 'zig'; MinimumVersion = '0.17.1'; TestedVersion = '0.17.1' }

@@ -8,7 +8,7 @@ configuration that works out of the box for PowerShell, Terraform, and YAML deve
 
 ## What it does
 
-- Installs Neovim with WinGet, plus the programs the configuration needs (Git, Node.js, Python, PowerShell 7,
+- Installs Neovim with WinGet, plus the programs the configuration needs (Git, Node.js, Python,
   Terraform, 7-Zip, a C compiler, tree-sitter-cli). Programs you already have are left alone if they are new enough.
 - Deploys a Neovim configuration managed by lazy.nvim, with language servers, formatting, linting, and syntax
   highlighting for PowerShell, Terraform, and YAML.

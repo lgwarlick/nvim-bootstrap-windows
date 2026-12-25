@@ -72,7 +72,7 @@ Mason installs the latest tool versions unless pinned, so both the registry and 
 
 | Mason package | Role | Language | Version | Runtime needed |
 |---|---|---|---|---|
-| `powershell-editor-services` (`powershell_es`) | LSP, formatting, PSScriptAnalyzer linting | PowerShell | `v4.7.0` | PowerShell 7 (ADR-017) |
+| `powershell-editor-services` (`powershell_es`) | LSP, formatting, PSScriptAnalyzer linting | PowerShell | `v4.7.0` | Windows PowerShell 5.1 (ADR-029) |
 | `terraform-ls` (`terraformls`) | LSP | Terraform | `v0.39.1` | — |
 | `yaml-language-server` (`yamlls`) | LSP | YAML | `2.0.0` | Node.js |
 | `prettier` | Formatter | YAML | `3.10.1` | Node.js |

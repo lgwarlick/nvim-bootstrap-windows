@@ -37,7 +37,7 @@ demonstrated.
 | ID | Requirement | Verified by |
 |---|---|---|
 | FR-20 | **Release-owned dependencies** (Neovim, tree-sitter-cli, Mason registry and Mason tools) are installed at the exact versions pinned for the release. | Unit tests; release compatibility check |
-| FR-21 | **Shared dependencies** (Git, Node.js, Python, PowerShell 7, Terraform CLI, 7-Zip, C compiler) are detected first. If missing, install the release's tested version via WinGet. If present at or above the documented minimum, leave unchanged. | Unit tests: missing / present-ok cases |
+| FR-21 | **Shared dependencies** (Git, Node.js, Python, Terraform CLI, 7-Zip, C compiler) are detected first. If missing, install the release's tested version via WinGet. If present at or above the documented minimum, leave unchanged. | Unit tests: missing / present-ok cases |
 | FR-22 | If a shared dependency is present but below the documented minimum, stop with a message naming the dependency, the found version, and the required minimum. Never upgrade or downgrade it. | Unit test: below-minimum case |
 
 ### Configuration deployment
