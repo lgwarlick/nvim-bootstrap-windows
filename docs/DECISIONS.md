@@ -186,8 +186,9 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Context:** nvim-treesitter `main` builds parsers with tree-sitter-cli, which needs a C compiler. LLVM's WinGet
   package is a machine-scope installer; Zig (`zig.zig`) is a portable single binary.
 - **Proposed decision:** Use Zig as the C compiler (Tier B).
-- **Open:** Not yet proven that tree-sitter-cli can build parsers with Zig on Windows. The release compatibility
-  check confirms or rejects this. Fallback: LLVM (`LLVM.LLVM`).
+- **Open:** Not yet proven that tree-sitter-cli can build every pinned parser with Zig on Windows. It does not find
+  Zig by itself, and setting `CC` to `zig cc` is not enough (COMPATIBILITY.md, known issue 6). The release
+  compatibility check confirms or rejects this. Fallback: LLVM (`LLVM.LLVM`).
 
 ## ADR-015: Archive tools for Mason
 

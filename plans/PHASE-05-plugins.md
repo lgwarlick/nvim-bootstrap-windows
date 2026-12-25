@@ -84,7 +84,7 @@ Each is settled by evidence from the compatibility check:
 
 | Item | Pass → | Fail → |
 |---|---|---|
-| ADR-014: Zig builds parsers | Mark Accepted | Report; propose LLVM; on approval supersede ADR-014 and update COMPATIBILITY.md |
+| ADR-014: Zig builds parsers, confirmed as the compiler used (known issue 6) | Mark Accepted; mark known issue 6 resolved in COMPATIBILITY.md | Report; propose LLVM; on approval supersede ADR-014 and update COMPATIBILITY.md |
 | ADR-015: Mason works with bsdtar | Mark Accepted | Report; propose a GNU tar source; on approval supersede ADR-015 |
 | nui.nvim `0.4.0` with neo-tree `3.42.0` | Remove the open question in PLUGINS.md | Report; propose nui `main` commit; update pins on approval |
 | conform.nvim `v9.1.0` on Neovim 0.12.6 | Remove the open question in PLUGINS.md | Report; propose a newer commit; update pins on approval |
