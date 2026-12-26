@@ -110,4 +110,16 @@
         Origin  = 'Constructed'
         Details = 'Add-StoreAliasStub creates an empty python.exe in the sandbox. A real alias is a zero-length link that can open the Microsoft Store, so it is neither copied nor run.'
     }
+    # Sample files for the release compatibility check. The Terraform and YAML samples are in the same folder. The
+    # PowerShell samples end in .txt, so that validation does not check them as code.
+    'language-powershell-misformatted'  = @{
+        File    = 'Languages\misformatted.ps1.txt'
+        Origin  = 'Constructed'
+        Details = 'Valid PowerShell without indentation, which the language server must format.'
+    }
+    'language-powershell-lint'          = @{
+        File    = 'Languages\lint.ps1.txt'
+        Origin  = 'Constructed'
+        Details = 'Uses the alias gci, which PSScriptAnalyzer must report.'
+    }
 }
