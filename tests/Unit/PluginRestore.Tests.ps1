@@ -237,6 +237,15 @@ Describe 'Invoke-PluginRestore' {
 
             { Invoke-Restore } | Should -Throw '*matcher*neovim said this*'
         }
+
+        It 'waits for the download, up to the time limit, only when blink.cmp has started its setup' {
+            $onRestore = { foreach ($name in $locked.Keys) { Write-TestPlugin -Name $name -Commit $locked[$name] } }
+
+            Invoke-Restore -Extra @{ TimeoutSeconds = 100 } | Out-Null
+
+            $starts[1].Timeout | Should -Be 100
+            "$($starts[1].Arguments)" | Should -Match "if .*blink\.cmp\.fuzzy\.download.* then .*vim\.wait\(90000, "
+        }
     }
 
     Context '-WhatIf (FR-71)' {
