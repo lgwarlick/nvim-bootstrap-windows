@@ -1241,10 +1241,11 @@ function Install-NeovimConfiguration {
 $script:MatcherFolder = 'lazy\blink.cmp\target\release'
 
 # Waits until blink.cmp has chosen its matcher, which includes downloading it. blink.cmp defines its highlight groups
-# only after that. Neovim's own time limit is a little shorter than the wrapper's, so that this message is the one shown.
-$script:MatcherWaitCommand = @'
-+lua vim.wait({0}, function() return vim.fn.hlexists('BlinkCmpMenu') == 1 end, 50)
-'@
+# only after that. Its setup first loads the download module: when that has not happened within 5 seconds, a startup
+# error has stopped the setup, and there is nothing to wait for.
+$script:MatcherWaitCommand = '+lua ' +
+    "if vim.wait(5000, function() return package.loaded['blink.cmp.fuzzy.download'] ~= nil end, 50) then " +
+    "vim.wait({0}, function() return vim.fn.hlexists('BlinkCmpMenu') == 1 end, 50) end"
 
 function Invoke-NeovimInstall {
     <#
@@ -1483,7 +1484,8 @@ function Invoke-PluginRestore {
 
         if (-not (Test-CompletionMatcher -DataPath $DataPath)) {
             Write-BootstrapMessage "Downloading blink.cmp's prebuilt matcher."
-            $wait = $script:MatcherWaitCommand -f (($TimeoutSeconds - 5) * 1000)
+            # Both waits together end 5 seconds before the limit of the wrapper, so that the message below is shown.
+            $wait = $script:MatcherWaitCommand -f (($TimeoutSeconds - 10) * 1000)
             $run = Invoke-NeovimInstall -ArgumentList $wait, '+qa!' -TimeoutSeconds $TimeoutSeconds
             if (-not (Test-CompletionMatcher -DataPath $DataPath)) {
                 throw "The prebuilt matcher of blink.cmp was not downloaded.$(Get-NeovimReport -Run $run)"
