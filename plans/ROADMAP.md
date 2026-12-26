@@ -45,7 +45,7 @@ it.
 | 02 | NFR-06, NFR-07 |
 | 03 | FR-10, FR-11, FR-12, FR-13, FR-20 (Neovim, tree-sitter-cli), FR-21, FR-22, FR-71 (for its functions), FR-80, NFR-01, NFR-02, NFR-03, NFR-05, NFR-08, NFR-09 (codes 0, 1, 3) |
 | 04 | FR-30, FR-31, FR-32, FR-33, FR-34, FR-62, FR-71 (for its functions) |
-| 05 | FR-01, FR-20 (Mason registry and tools), FR-40, FR-41, FR-50, FR-71 (for its functions) |
+| 05 | FR-01, FR-20 (Mason registry and tools), FR-40, FR-41, FR-50, FR-51, FR-71 (for its functions) |
 | 06 | FR-02, FR-60, FR-61, FR-63, FR-70, NFR-04, NFR-09 (code 2, all codes end to end), FR-71 (full run) |
 | 07 | Release gate for FR-01 (compatibility check passes on the reference test device) |
 
@@ -66,6 +66,7 @@ This table assigns each item to a phase. Progress on each item is tracked in its
 | Known issue 3: refresh session PATH after installs | COMPATIBILITY.md | 03 |
 | Known issue 4: report when a WinGet version is no longer available | COMPATIBILITY.md | 03 (installs), 06 (rollback) |
 | Known issue 5: disable lazy.nvim luarocks support | COMPATIBILITY.md | 05 |
+| Known issue 6: select Zig for tree-sitter-cli | COMPATIBILITY.md | 05 |
 | Neovim MSI in-place downgrade behavior | ROLLBACK.md | 06 |
 | Unelevated Neovim can use files created by the elevated run | ARCHITECTURE.md risks | 06 |
 

@@ -105,6 +105,7 @@ return {
             [pscustomobject] @{ Output = @(); ErrorOutput = $errorOutput; ExitCode = 0 }
         }
         Mock -ModuleName NeovimBootstrap Write-BootstrapMessage { }
+        Mock -ModuleName NeovimBootstrap Test-SmartAppControl { $false }
     }
 
     AfterEach {
@@ -206,6 +207,59 @@ return {
         }
     }
 
+    Context 'a parser that Smart App Control blocks (FR-50)' {
+        BeforeEach {
+            Mock -ModuleName NeovimBootstrap Test-SmartAppControl { $true }
+            Mock -ModuleName NeovimBootstrap Write-Warning { }
+            # What tree-sitter-cli reports when Windows does not let it load the library it built.
+            $blockedOutput = @('[nvim-treesitter/install/yaml]: Compiling parser'
+                '[nvim-treesitter/install/yaml] error: Error during "tree-sitter build": Failed to compile parser', ''
+                'Caused by:', '    Error opening dynamic library C:\x\parser.so -- LoadLibraryExW failed')
+            $errorOutput = $blockedOutput
+            $onStart = { Write-TestParser 'terraform' }
+        }
+
+        It 'does not fail, and names the parser in the result and in a warning' {
+            $result = Invoke-Install
+
+            $result.Status | Should -Be 'Incomplete'
+            $result.Blocked | Should -Be 'yaml'
+            Should -Invoke -ModuleName NeovimBootstrap Write-Warning -Times 1 -Exactly -ParameterFilter {
+                $Message -like '*Smart App Control*yaml*'
+            }
+        }
+
+        It 'tries only that parser again on the next run' {
+            Invoke-Install | Out-Null
+            $onStart = { Write-AllCurrent }
+
+            $result = Invoke-Install
+
+            $result.Status | Should -Be 'Installed'
+            $result.Parsers | Should -Be 'yaml'
+            $result.Blocked | Should -BeNullOrEmpty
+        }
+
+        It 'fails for the same error when Smart App Control is off' {
+            Mock -ModuleName NeovimBootstrap Test-SmartAppControl { $false }
+
+            { Invoke-Install } | Should -Throw '*not installed: yaml.*LoadLibraryExW failed*'
+        }
+
+        It 'fails when another parser is missing for another reason' {
+            $onStart = { }
+            $errorOutput = $blockedOutput + '[nvim-treesitter/install/terraform] error: Error during download: no network'
+
+            { Invoke-Install } | Should -Throw '*not installed: terraform.*no network*'
+        }
+
+        It 'fails when a parser is missing without an error of its own' {
+            $onStart = { }
+
+            { Invoke-Install } | Should -Throw '*not installed: terraform.*'
+        }
+    }
+
     Context '-WhatIf (FR-71)' {
         It 'reports what it would install without starting Neovim' {
             $result = Invoke-Install -Extra @{ WhatIf = $true }
@@ -236,6 +290,30 @@ return {
         }
 
         $result.Parsers | Should -Be 'powershell', 'terraform', 'hcl', 'yaml'
+    }
+}
+
+Describe 'Test-SmartAppControl' {
+    It 'returns <Expected> when the state is <State>' -ForEach @(
+        @{ State = 1; Expected = $true }
+        @{ State = 0; Expected = $false }
+        @{ State = 2; Expected = $false }
+    ) {
+        Mock -ModuleName NeovimBootstrap Get-ItemProperty { [pscustomobject] @{ VerifiedAndReputablePolicyState = $State } }
+
+        InModuleScope NeovimBootstrap { Test-SmartAppControl } | Should -Be $Expected
+    }
+
+    It 'returns False when Windows has no state for it' {
+        Mock -ModuleName NeovimBootstrap Get-ItemProperty { [pscustomobject] @{ Other = 1 } }
+
+        InModuleScope NeovimBootstrap { Test-SmartAppControl } | Should -BeFalse
+    }
+
+    It 'returns False when the key does not exist' {
+        Mock -ModuleName NeovimBootstrap Test-Path { $false }
+
+        InModuleScope NeovimBootstrap { Test-SmartAppControl } | Should -BeFalse
     }
 }
 

@@ -1832,12 +1832,68 @@ function Test-TreeSitterParser {
         [System.IO.File]::ReadAllText($revisionPath).Trim() -ceq $Revision)
 }
 
+function Test-SmartAppControl {
+    <#
+    .SYNOPSIS
+        Returns $true when Smart App Control is on. Reads only.
+
+    .DESCRIPTION
+        Smart App Control blocks unsigned programs and libraries that it does not trust, which can include a
+        tree-sitter parser that was just built (ADR-030). The state is 0 (off), 1 (on), or 2 (evaluation, which blocks
+        nothing). It is read from the registry because Get-MpComputerStatus needs a running Microsoft Defender.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+    if (-not (Test-Path -LiteralPath $key)) {
+        return $false
+    }
+    $state = (Get-ItemProperty -LiteralPath $key).PSObject.Properties['VerifiedAndReputablePolicyState']
+    return [bool] ($state -and $state.Value -eq 1)
+}
+
+function Get-BlockedParser {
+    <#
+    .SYNOPSIS
+        Returns the parsers that were built but that Windows did not allow tree-sitter-cli to load. Reads only.
+
+    .DESCRIPTION
+        tree-sitter-cli loads each library after it builds it. nvim-treesitter starts a parser's error with
+        [nvim-treesitter/install/<name>] and the reason is on a later line.
+
+    .PARAMETER Name
+        The parsers that are not installed.
+
+    .PARAMETER ErrorOutput
+        Neovim's error output.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string[]] $Name,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]] $ErrorOutput
+    )
+
+    $current = ''
+    foreach ($line in $ErrorOutput) {
+        if ($line -match '^\[nvim-treesitter/install/(\w+)\]') {
+            $current = $Matches[1]
+        }
+        if ($current -cin $Name -and $line -match 'LoadLibraryExW failed') {
+            $current
+            $current = ''
+        }
+    }
+}
+
 function Install-TreeSitterParsers {
     <#
     .SYNOPSIS
         Downloads and builds every pinned tree-sitter parser with nvim-treesitter, and verifies each one (FR-50).
-        Returns Status (Unchanged, Installed, or WouldInstall with -WhatIf) and Parsers (the names that were missing,
-        incomplete, or at another revision).
+        Returns Status (Unchanged, Installed, Incomplete, or WouldInstall with -WhatIf), Parsers (the names that were
+        missing, incomplete, or at another revision), and Blocked (the names that Smart App Control blocked).
 
     .DESCRIPTION
         nvim-treesitter must be installed first (Invoke-PluginRestore). Only the parsers that need it are named, and
@@ -1846,6 +1902,9 @@ function Install-TreeSitterParsers {
 
         tree-sitter-cli does not find Zig by itself, so CC names zig-cc.cmd for this one start (ADR-014;
         COMPATIBILITY.md, known issue 6). The user's own CC is put back afterwards.
+
+        A parser that Smart App Control blocks is not a failure (FR-50, ADR-030): it is reported with a warning, the
+        status is Incomplete, and the next run tries it again. Every other missing parser is a failure.
 
     .PARAMETER DataPath
         Neovim's data folder, stdpath('data') (Get-NeovimPath).
@@ -1874,7 +1933,7 @@ function Install-TreeSitterParsers {
             })
     }
     $outdated = @(& $getOutdated)
-    $result = [pscustomobject] @{ Status = 'Unchanged'; Parsers = $outdated }
+    $result = [pscustomobject] @{ Status = 'Unchanged'; Parsers = $outdated; Blocked = @() }
     if ($outdated.Count -eq 0) {
         return $result
     }
@@ -1900,10 +1959,20 @@ function Install-TreeSitterParsers {
     }
 
     $outdated = @(& $getOutdated)
+    if ($outdated.Count -gt 0 -and (Test-SmartAppControl)) {
+        $result.Blocked = @(Get-BlockedParser -Name $outdated -ErrorOutput @($run.ErrorOutput))
+        $outdated = @($outdated | Where-Object { $_ -cnotin $result.Blocked })
+    }
     if ($outdated.Count -gt 0) {
         # nvim-treesitter also writes its progress to the error output, which would hide the reason.
         $run.ErrorOutput = @($run.ErrorOutput | Where-Object { $_ -notmatch '^\[nvim-treesitter[^\]]*\]: ' })
         throw "Tree-sitter parsers are not installed: $($outdated -join ', ').$(Get-NeovimReport -Run $run)"
+    }
+    if ($result.Blocked.Count -gt 0) {
+        Write-Warning ("Smart App Control blocked these tree-sitter parsers: $($result.Blocked -join ', '). Their files " +
+            'keep the standard highlighting of Neovim. Run the bootstrapper again to retry.')
+        $result.Status = 'Incomplete'
+        return $result
     }
     $result.Status = 'Installed'
     return $result

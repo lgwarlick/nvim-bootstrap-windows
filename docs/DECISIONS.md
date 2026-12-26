@@ -38,6 +38,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-027](#adr-027-psscriptanalyzer-for-powershell-static-analysis) | PSScriptAnalyzer for PowerShell static analysis | Accepted |
 | [ADR-028](#adr-028-rollback-scope-and-method-revised) | Rollback scope and method (revised) | Accepted |
 | [ADR-029](#adr-029-windows-powershell-51-for-the-powershell-language-server) | Windows PowerShell 5.1 for the PowerShell language server | Accepted |
+| [ADR-030](#adr-030-smart-app-control-can-block-a-parser) | Smart App Control can block a parser | Accepted |
 
 ---
 
@@ -454,3 +455,21 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   does. An execution policy set by Group Policy takes precedence and can block the server. Rejected: accepting the
   `pwsh` alias (needs a custom command as well, and an exception in detection); pinning a 7.6 release that still has
   an MSI (newer versions do not); dropping PowerShell as a language.
+
+## ADR-030: Smart App Control can block a parser
+
+- **Status:** Accepted (2026-12-26). Decided in issue #135.
+- **Context:** Smart App Control, a Windows 11 security feature, blocks unsigned programs and libraries that it does not
+  trust. A tree-sitter parser built on the machine is always new and unsigned. On the reference test device, 5 of 16
+  parser builds with Zig and 1 of 8 with MSVC were blocked, not always the same parser. Failing the run would roll back
+  the whole configuration (FR-60) because one language lacks its highlighting.
+- **Decision:**
+  - A blocked parser is reported and does not fail the run (FR-50). The next run tries it again. A parser that is
+    missing for any other reason still fails the run.
+  - If Smart App Control is on, step 0 says so and lets the user continue, or stop and turn it off first (FR-51). The
+    bootstrapper never changes the setting.
+  - A later release is to provide signed, prebuilt parsers, so that nothing is built on the user's machine (#136).
+- **Consequences:** With Smart App Control on, highlighting can be incomplete after a successful run. The release
+  compatibility check runs with it off, because a blocked parser would hide a real failure. Rejected for 1.0.0:
+  building a blocked parser again until one is allowed (works around a security feature); refusing to run while it is
+  on; signed parsers (need a certificate and a build process).

@@ -67,7 +67,7 @@ A pin set is **known good** only after this check passes on the reference test d
 release (ADR-001), and is the definition of "works out of the box."
 
 Run against the full pinned set, on the Tier A Neovim version, in an isolated profile that never touches the
-user's real configuration:
+user's real configuration, and with Smart App Control off (known issue 7):
 
 1. **Install from scratch:** lazy.nvim restores every plugin at its locked commit with no errors; Mason installs
    every pinned tool at its pinned version; every listed tree-sitter parser builds.
@@ -135,10 +135,13 @@ To be resolved in the phase that owns them; none may be worked around silently.
    - `CC` set to `zig cc` fails: the `cc` crate adds `--target=x86_64-pc-windows-msvc`, a name Zig rejects
      (`UnknownOperatingSystem`). Adding a `-target` option to `CC` does not help.
    - `CC` set to the path of a small wrapper script that changes that name to `x86_64-windows-gnu` and calls `zig cc`
-     works: the parser builds, and Neovim loads it and parses with it. Candidate: set `vim.env.CC` to such a wrapper
-     inside Neovim only.
+     works. **Chosen:** `Install-TreeSitterParsers` sets `CC` to `src/zig-cc.cmd` for the one Neovim start that builds
+     parsers. All four pinned parsers build with it and highlight.
    - Without `CC`, the build succeeds with MSVC, because this device has Visual Studio Build Tools. A successful
      parser build here proves nothing about Zig unless the check also confirms which compiler ran.
+7. **Smart App Control can block parsers.** When it is on, Windows may refuse to load a parser that was just built
+   (error 4551; event 3077 in the CodeIntegrity log), whichever compiler built it. The run reports the parser and
+   continues (FR-50, FR-51, ADR-030).
 
 ## Open questions
 
