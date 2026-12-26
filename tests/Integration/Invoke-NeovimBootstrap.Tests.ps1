@@ -3,7 +3,8 @@
 # for these steps). Runs the real orchestrator, release manifest, detection, installing, backup, and deployment
 # functions with real files in a sandbox. Only the edges are faked: WinGet, the programs it would install, Neovim's
 # answers, and the machine checks. A fake WinGet records each install, and the fake programs then report the installed
-# version, so a second run sees the first run's result.
+# version, so a second run sees the first run's result. Steps 7-8 need the real Neovim and the network, so they are
+# faked here and tested in tests\Compatibility\Invoke-NeovimBootstrap.Tests.ps1.
 
 BeforeAll {
     $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -32,6 +33,13 @@ BeforeAll {
         Mock -ModuleName NeovimBootstrap Update-SessionPath { }
         Mock -ModuleName NeovimBootstrap Test-SmartAppControl { $false }
         Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $false }
+        Mock -ModuleName NeovimBootstrap Test-PluginDataCurrent { $true }
+        Mock -ModuleName NeovimBootstrap Invoke-PluginRestore { [pscustomobject] @{ Status = 'Unchanged'; Plugins = @() } }
+        Mock -ModuleName NeovimBootstrap Install-MasonTools { [pscustomobject] @{ Status = 'Unchanged'; Tools = @() } }
+        Mock -ModuleName NeovimBootstrap Install-TreeSitterParsers {
+            [pscustomobject] @{ Status = 'Unchanged'; Parsers = @(); Blocked = @() }
+        }
+        Mock -ModuleName NeovimBootstrap Test-NeovimSetup { [pscustomobject] @{ Verified = $true; Problems = @() } }
         Mock -ModuleName NeovimBootstrap Invoke-WinGet {
             switch ($Command) {
                 'show' { return Get-FixtureOutput -Name 'winget-show-neovim-offered' }

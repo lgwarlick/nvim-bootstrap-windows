@@ -1997,6 +1997,83 @@ function Install-TreeSitterParsers {
     return $result
 }
 
+function Test-PluginDataCurrent {
+    <#
+    .SYNOPSIS
+        Returns $true when every plugin, blink.cmp's matcher, the Mason registry and tools, and every parser are installed
+        at their pinned versions, so that step 7 has nothing to do. Reads only.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath
+    )
+
+    $configSource = Join-Path $PSScriptRoot 'config'
+    $lock = @(Get-PluginLock -Path (Join-Path $configSource 'lazy-lock.json'))
+    if (@(Get-OutdatedPlugin -DataPath $DataPath -Lock $lock).Count -gt 0 -or
+        -not (Test-CompletionMatcher -DataPath $DataPath)) {
+        return $false
+    }
+    $pins = Get-MasonPin -Path (Join-Path $configSource 'lua\config\pins.lua')
+    $masonPath = Join-Path $DataPath 'mason'
+    if (@(Get-OutdatedMasonTool -MasonPath $masonPath -Tool $pins.Tools).Count -gt 0 -or
+        -not (Test-MasonRegistry -MasonPath $masonPath -Registry $pins.Registry)) {
+        return $false
+    }
+    return (@(Get-OutdatedParser -DataPath $DataPath).Count -eq 0)
+}
+
+function Get-PluginDataSummary {
+    <#
+    .SYNOPSIS
+        Returns the summary lines for one part of step 7, each as a label and a text.
+
+    .PARAMETER Status
+        The Status that the installing function returned.
+
+    .PARAMETER Kind
+        What was installed, such as plugins.
+
+    .PARAMETER Name
+        The names that were installed.
+
+    .PARAMETER Blocked
+        The names that Smart App Control blocked.
+
+    .PARAMETER Otherwise
+        What was installed when there are no names.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Status,
+        [Parameter(Mandatory)] [string] $Kind,
+        [AllowEmptyCollection()] [string[]] $Name = @(),
+        [AllowEmptyCollection()] [string[]] $Blocked = @(),
+        [string] $Otherwise = ''
+    )
+
+    if ($Status -eq 'Unchanged') {
+        return [pscustomobject] @{ Label = 'unchanged'; Text = $Kind }
+    }
+    $label = if ($Status -like 'Would*') { 'would install' } else { 'installed' }
+    $done = @($Name | Where-Object { $_ -cnotin $Blocked }) -join ', '
+    if (-not $done) { $done = $Otherwise }
+    if ($done) {
+        [pscustomobject] @{ Label = $label; Text = "${Kind}: $done" }
+    }
+    if ($Blocked.Count -gt 0) {
+        [pscustomobject] @{
+            Label = 'blocked'
+            Text  = "${Kind}: $($Blocked -join ', ') (by Smart App Control; the next run tries again)"
+        }
+    }
+}
+
 # --- Verification ---------------------------------------------------------------------------------------------------
 # Step 8 (ARCHITECTURE.md, Execution flow).
 
@@ -2789,8 +2866,10 @@ function Invoke-NeovimBootstrap {
         Runs the bootstrapper's steps in order and returns the exit code, the summary message, and the run state.
 
     .DESCRIPTION
-        Steps 0-6 (ARCHITECTURE.md, "Execution flow"): preflight; shared dependencies, Neovim, and tree-sitter-cli;
-        then the paths, the Neovim recheck, the backup approved in step 0, and deployment. Exit codes (NFR-09): 0
+        Steps 0-8 (ARCHITECTURE.md, "Execution flow"): preflight; shared dependencies, Neovim, and tree-sitter-cli;
+        the paths, the Neovim recheck, the backup approved in step 0, and deployment; plugins, Mason tools, and
+        tree-sitter parsers; and a check that Neovim starts with no errors. When the configuration is current and the
+        plugin data is not, only the plugin data is repaired, after the Neovim recheck. Exit codes (NFR-09): 0
         success, including -WhatIf and "nothing to change"; 1 a step failed (shared dependencies installed earlier in
         the run are kept and listed, ADR-028; a failure after the backup prints its path for ROLLBACK.md, Manual
         recovery); 2 a backup failed and could not be moved back; 3 stopped in step 0 before changing anything.
@@ -2832,7 +2911,7 @@ function Invoke-NeovimBootstrap {
     $lines = New-Object System.Collections.Generic.List[string]
     $results = New-Object System.Collections.Generic.List[object]
     $warnings = New-Object System.Collections.Generic.List[object]
-    # Summary lines for the configuration: label and text.
+    # Summary lines for steps 5-8: label and text.
     $configurationLines = New-Object System.Collections.Generic.List[object]
     # The run log and the backup are named by the same start time.
     $startedAt = Get-Date
@@ -2937,6 +3016,44 @@ function Invoke-NeovimBootstrap {
                 $suffix = if ($preflight.BackupNeeded) { '' } else { ' (no backup needed)' }
                 $configurationLines.Add(@($label, "configuration to $($paths.Config)$suffix"))
             }
+
+            # Step 7: plugins and tools. Each function installs only what is missing or at another version.
+            $step = 'step 7 (plugins and tools)'
+            $dataPath = $paths.Data
+            if ($isWhatIf -and $preflight.BackupNeeded) {
+                # A real run would have moved the plugin data into the backup, so the preview uses a data folder that
+                # does not exist: the planned backup.
+                $dataPath = $backup.Path
+            }
+            elseif (-not $isWhatIf -and $preflight.ConfigurationCurrent -and -not (Test-PluginDataCurrent -DataPath $dataPath)) {
+                # Repair mode. Nothing was written yet, so Neovim is checked here (FR-34, ADR-025).
+                Write-BootstrapLog -Path $run.LogPath -Message 'Plugin data is missing or incomplete; repairing it.'
+                Wait-NeovimClosed -Force:$Force
+            }
+            $plugins = Invoke-PluginRestore -ConfigPath $paths.Config -DataPath $dataPath -WhatIf:$isWhatIf
+            $tools = Install-MasonTools -DataPath $dataPath -WhatIf:$isWhatIf
+            $parsers = Install-TreeSitterParsers -DataPath $dataPath -WhatIf:$isWhatIf
+            $pluginData = @($plugins, $tools, $parsers)
+            $summary = @(
+                Get-PluginDataSummary -Status $plugins.Status -Kind 'plugins' -Name $plugins.Plugins `
+                    -Otherwise "blink.cmp's prebuilt matcher"
+                Get-PluginDataSummary -Status $tools.Status -Kind 'Mason tools' -Name $tools.Tools -Otherwise 'the registry'
+                Get-PluginDataSummary -Status $parsers.Status -Kind 'tree-sitter parsers' -Name $parsers.Parsers `
+                    -Blocked $parsers.Blocked
+            )
+            foreach ($line in $summary) {
+                $configurationLines.Add(@($line.Label, $line.Text))
+            }
+
+            # Step 8: skipped when step 7 was only previewed, or declined with -Confirm.
+            $step = 'step 8 (verification)'
+            if (-not @($pluginData | Where-Object { $_.Status -like 'Would*' }) -and -not $isWhatIf) {
+                $setup = Test-NeovimSetup
+                if (-not $setup.Verified) {
+                    throw "Neovim reported problems when it started: $($setup.Problems -join ' / ')"
+                }
+                $configurationLines.Add(@('verified', 'Neovim starts with no errors'))
+            }
         }
         catch {
             $run.ExitCode = 1
@@ -2979,7 +3096,8 @@ function Invoke-NeovimBootstrap {
             $lines.Add(('  {0,-14} {1}' -f $configurationLine[0], $configurationLine[1]))
             Write-BootstrapLog -Path $run.LogPath -Message ('{0} {1}' -f $configurationLine[0], $configurationLine[1])
         }
-        if ($preflight.ConfigurationCurrent -and -not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' })) {
+        if ($preflight.ConfigurationCurrent -and -not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' }) -and
+            -not @($pluginData | Where-Object { $_.Status -ne 'Unchanged' })) {
             $lines.Add('Nothing to change.')
         }
         foreach ($note in $preflight.Notes) {
