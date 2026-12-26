@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Unit tests for the orchestrator, steps 0-3 (ARCHITECTURE.md, "Execution flow" and "Exit codes"; ADR-025). Written
+# Unit tests for the orchestrator, steps 0-8 (ARCHITECTURE.md, "Execution flow" and "Exit codes"; ADR-025). Written
 # before the functions exist. The sandbox keeps the run log away from the real user profile.
 
 BeforeAll {
@@ -59,6 +59,19 @@ Describe 'Invoke-NeovimBootstrap' {
         Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $script:neovimRunning }
         $script:replaceAnswer = $false
         Mock -ModuleName NeovimBootstrap Confirm-ConfigurationReplace { $script:replaceAnswer }
+
+        # Steps 7-8: the plugin data is current unless a test changes it. $script:calls records the order.
+        $script:calls = New-Object System.Collections.Generic.List[string]
+        $script:pluginDataCurrent = $true
+        $script:pluginResult = [pscustomobject] @{ Status = 'Unchanged'; Plugins = @() }
+        $script:masonResult = [pscustomobject] @{ Status = 'Unchanged'; Tools = @() }
+        $script:parserResult = [pscustomobject] @{ Status = 'Unchanged'; Parsers = @(); Blocked = @() }
+        $script:setupResult = [pscustomobject] @{ Verified = $true; Problems = @() }
+        Mock -ModuleName NeovimBootstrap Test-PluginDataCurrent { $script:pluginDataCurrent }
+        Mock -ModuleName NeovimBootstrap Invoke-PluginRestore { $script:calls.Add('plugins'); $script:pluginResult }
+        Mock -ModuleName NeovimBootstrap Install-MasonTools { $script:calls.Add('mason'); $script:masonResult }
+        Mock -ModuleName NeovimBootstrap Install-TreeSitterParsers { $script:calls.Add('parsers'); $script:parserResult }
+        Mock -ModuleName NeovimBootstrap Test-NeovimSetup { $script:calls.Add('verify'); $script:setupResult }
 
         # Puts the release configuration in place, so the configuration needs no change (FR-70).
         $script:repoConfig = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\config'
@@ -657,6 +670,205 @@ Describe 'Invoke-NeovimBootstrap' {
         }
     }
 
+    Context 'steps 7-8 (Phase 05)' {
+        BeforeEach {
+            Mock -ModuleName NeovimBootstrap Install-Dependency { }
+            Mock -ModuleName NeovimBootstrap Install-Neovim { }
+            Mock -ModuleName NeovimBootstrap Install-TreeSitterCli { }
+            Mock -ModuleName NeovimBootstrap Wait-NeovimClosed { $script:calls.Add('recheck') }
+            $script:backupPath = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups\run'
+            Mock -ModuleName NeovimBootstrap New-ConfigurationBackup {
+                $status = if ($WhatIfPreference) { 'WouldBackUp' } else { 'verified' }
+                [pscustomobject] @{ Path = $script:backupPath; Status = $status; Items = @('config', 'lazy') }
+            }
+            Mock -ModuleName NeovimBootstrap Install-NeovimConfiguration {
+                $script:calls.Add('deploy')
+                $status = if ($WhatIfPreference) { 'WouldDeploy' } else { 'Deployed' }
+                [pscustomobject] @{ Path = $ConfigPath; Status = $status; Files = 3 }
+            }
+
+            function Use-InstalledResult {
+                param([string] $Restored = 'Restored', [string] $Installed = 'Installed')
+
+                $script:pluginResult = [pscustomobject] @{ Status = $Restored; Plugins = @('nui.nvim', 'blink.cmp') }
+                $script:masonResult = [pscustomobject] @{ Status = $Installed; Tools = @('tflint') }
+                $script:parserResult = [pscustomobject] @{ Status = $Installed; Parsers = @('yaml', 'hcl'); Blocked = @() }
+            }
+
+            function Add-UserConfiguration {
+                New-Item -ItemType Directory -Path $script:neovimPaths.Config -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:neovimPaths.Config 'mine.lua'), "-- mine`n")
+            }
+        }
+
+        It 'installs plugins, Mason tools, and parsers after the deployment, then verifies the setup' {
+            Use-InstalledResult
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $script:calls | Should -Be 'recheck', 'deploy', 'plugins', 'mason', 'parsers', 'verify'
+            Should -Invoke -ModuleName NeovimBootstrap Invoke-PluginRestore -Times 1 -Exactly -ParameterFilter {
+                $ConfigPath -eq $script:neovimPaths.Config -and $DataPath -eq $script:neovimPaths.Data
+            }
+            foreach ($name in 'Install-MasonTools', 'Install-TreeSitterParsers') {
+                Should -Invoke -ModuleName NeovimBootstrap $name -Times 1 -Exactly -ParameterFilter {
+                    $DataPath -eq $script:neovimPaths.Data
+                }
+            }
+        }
+
+        It 'names what it installed in the summary and the log (FR-80)' {
+            Use-InstalledResult
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.Message | Should -Match 'installed +plugins: nui\.nvim, blink\.cmp'
+            $result.Message | Should -Match 'installed +Mason tools: tflint'
+            $result.Message | Should -Match 'installed +tree-sitter parsers: yaml, hcl'
+            $result.Message | Should -Match 'verified +Neovim starts with no errors'
+            $log = [System.IO.File]::ReadAllText($result.LogPath)
+            $log | Should -BeLike '*installed plugins: nui.nvim, blink.cmp*'
+            $log | Should -BeLike '*verified Neovim starts with no errors*'
+        }
+
+        It 'names the matcher and the Mason registry when only they were downloaded' {
+            $script:pluginResult.Status = 'Restored'
+            $script:masonResult.Status = 'Installed'
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.Message | Should -Match "installed +plugins: blink\.cmp's prebuilt matcher"
+            $result.Message | Should -Match 'installed +Mason tools: the registry'
+        }
+
+        It 'exits 0 and names a parser that Smart App Control blocked (FR-50)' {
+            Use-InstalledResult
+            $script:parserResult = [pscustomobject] @{ Status = 'Incomplete'; Parsers = @('yaml', 'hcl'); Blocked = @('hcl') }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $result.Message | Should -Match 'installed +tree-sitter parsers: yaml(\r?\n)'
+            $result.Message | Should -Match 'blocked +tree-sitter parsers: hcl'
+            $result.Message | Should -BeLike '*Smart App Control*'
+        }
+
+        It 'does not list installed parsers when every one of them was blocked' {
+            $script:parserResult = [pscustomobject] @{ Status = 'Incomplete'; Parsers = @('hcl'); Blocked = @('hcl') }
+            Copy-ReleaseConfiguration
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.Message | Should -Not -Match '  installed '
+            $result.Message | Should -Not -BeLike '*Nothing to change*'
+        }
+
+        It 'changes nothing, waits for nothing, and still verifies when everything is current (FR-70)' {
+            Copy-ReleaseConfiguration
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $script:calls | Should -Not -Contain 'recheck'
+            $script:calls | Should -Contain 'verify'
+            $result.Message | Should -Match 'unchanged +plugins'
+            $result.Message | Should -Match 'unchanged +Mason tools'
+            $result.Message | Should -Match 'unchanged +tree-sitter parsers'
+            $result.Message | Should -BeLike '*Nothing to change*'
+        }
+
+        Context 'repair mode' {
+            BeforeEach {
+                Copy-ReleaseConfiguration
+                $script:pluginDataCurrent = $false
+                Use-InstalledResult
+            }
+
+            It 'repairs the plugin data after the Neovim recheck, without a backup or a deployment' {
+                $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+                $result.ExitCode | Should -Be 0
+                $script:calls | Should -Be 'recheck', 'plugins', 'mason', 'parsers', 'verify'
+                Should -Invoke -ModuleName NeovimBootstrap New-ConfigurationBackup -Times 0 -Exactly
+                Should -Invoke -ModuleName NeovimBootstrap Confirm-ConfigurationReplace -Times 0 -Exactly
+                $result.Message | Should -Match 'unchanged +configuration'
+                $result.Message | Should -Not -BeLike '*Nothing to change*'
+            }
+
+            It 'writes nothing and exits 1 when Neovim is still running at the recheck (FR-34, ADR-025)' {
+                Mock -ModuleName NeovimBootstrap Wait-NeovimClosed { throw 'Neovim is running.' }
+
+                $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+                $result.ExitCode | Should -Be 1
+                $result.Message | Should -BeLike '*Neovim is running*'
+                $script:calls | Should -BeNullOrEmpty
+            }
+
+            It 'passes -Force to the recheck, so an unattended run never waits (ADR-025)' {
+                InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force } | Out-Null
+
+                Should -Invoke -ModuleName NeovimBootstrap Wait-NeovimClosed -Times 1 -Exactly -ParameterFilter { $Force }
+            }
+
+            It 'uses the real data in a -WhatIf run, without waiting or verifying (FR-71)' {
+                Use-InstalledResult -Restored 'WouldRestore' -Installed 'WouldInstall'
+
+                $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf }
+
+                $result.ExitCode | Should -Be 0
+                $script:calls | Should -Be 'plugins', 'mason', 'parsers'
+                $result.Message | Should -Match 'would install +plugins: nui\.nvim, blink\.cmp'
+                $result.Message | Should -Match 'would install +Mason tools: tflint'
+                $result.Message | Should -Match 'would install +tree-sitter parsers: yaml, hcl'
+                $result.Message | Should -Not -BeLike '*Nothing to change*'
+                Should -Invoke -ModuleName NeovimBootstrap Install-MasonTools -Times 1 -Exactly -ParameterFilter {
+                    $DataPath -eq $script:neovimPaths.Data
+                }
+            }
+        }
+
+        It 'plans a full install in a -WhatIf run that would move the plugin data into a backup (FR-71)' {
+            Add-UserConfiguration
+
+            InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -WhatIf } | Out-Null
+
+            # The data folder would be empty by then, so the functions get a folder that does not exist.
+            foreach ($name in 'Invoke-PluginRestore', 'Install-MasonTools', 'Install-TreeSitterParsers') {
+                Should -Invoke -ModuleName NeovimBootstrap $name -Times 1 -Exactly -ParameterFilter {
+                    $DataPath -ne $script:neovimPaths.Data -and -not (Test-Path -LiteralPath $DataPath)
+                }
+            }
+        }
+
+        It 'exits 1, names step <Step>, and stops there when <Function> fails' -ForEach @(
+            @{ Function = 'Invoke-PluginRestore'; Step = 7; Calls = @('recheck', 'deploy') }
+            @{ Function = 'Install-MasonTools'; Step = 7; Calls = @('recheck', 'deploy', 'plugins') }
+            @{ Function = 'Install-TreeSitterParsers'; Step = 7; Calls = @('recheck', 'deploy', 'plugins', 'mason') }
+            @{ Function = 'Test-NeovimSetup'; Step = 8; Calls = @('recheck', 'deploy', 'plugins', 'mason', 'parsers') }
+        ) {
+            Add-UserConfiguration
+            Mock -ModuleName NeovimBootstrap $Function { throw 'sample failure' }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 1
+            $result.Message | Should -BeLike "*Failed in step $Step*sample failure*$($script:backupPath)*"
+            $script:calls | Should -Be $Calls
+        }
+
+        It 'exits 1 and shows what Neovim reported when the setup is not verified' {
+            $script:setupResult = [pscustomobject] @{ Verified = $false; Problems = @('first problem', 'second problem') }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 1
+            $result.Message | Should -BeLike '*step 8*first problem*second problem*'
+            [System.IO.File]::ReadAllText($result.LogPath) | Should -BeLike '*ERROR*first problem*'
+        }
+    }
+
     Context 'with mocked installing functions' {
         BeforeEach {
             Mock -ModuleName NeovimBootstrap Install-Dependency { }
@@ -796,6 +1008,34 @@ Describe 'Invoke-NeovimBootstrap' {
             $result.Message | Should -BeLike '*Git*'
             $result.Message | Should -Not -BeLike '*Python*'
         }
+    }
+}
+
+Describe 'Test-PluginDataCurrent' {
+    BeforeEach {
+        # Everything is current. A test makes one part outdated.
+        $script:outdated = ''
+        Mock -ModuleName NeovimBootstrap Get-OutdatedPlugin { if ($script:outdated -eq 'plugin') { 'nui.nvim' } }
+        Mock -ModuleName NeovimBootstrap Test-CompletionMatcher { $script:outdated -ne 'matcher' }
+        Mock -ModuleName NeovimBootstrap Get-OutdatedMasonTool { if ($script:outdated -eq 'tool') { 'tflint' } }
+        Mock -ModuleName NeovimBootstrap Test-MasonRegistry { $script:outdated -ne 'registry' }
+        Mock -ModuleName NeovimBootstrap Get-OutdatedParser { if ($script:outdated -eq 'parser') { 'yaml' } }
+    }
+
+    It 'returns $true when every part is current' {
+        InModuleScope NeovimBootstrap { Test-PluginDataCurrent -DataPath $env:TEMP } | Should -BeTrue
+    }
+
+    It 'returns $false when the <Part> is not current' -ForEach @(
+        @{ Part = 'plugin' }
+        @{ Part = 'matcher' }
+        @{ Part = 'tool' }
+        @{ Part = 'registry' }
+        @{ Part = 'parser' }
+    ) {
+        $script:outdated = $Part
+
+        InModuleScope NeovimBootstrap { Test-PluginDataCurrent -DataPath $env:TEMP } | Should -BeFalse
     }
 }
 
