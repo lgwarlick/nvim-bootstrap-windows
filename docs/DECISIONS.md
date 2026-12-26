@@ -466,7 +466,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Decision:**
   - A blocked parser is reported and does not fail the run (FR-50). The next run tries it again. A parser that is
     missing for any other reason still fails the run.
-  - If Smart App Control is on, step 0 says so and lets the user continue, or stop and turn it off first (FR-51). The
+  - If Smart App Control is on and the run would build a parser, step 0 says so and lets the user continue, or stop and turn it off first (FR-51). The
     bootstrapper never changes the setting.
   - A later release is to provide signed, prebuilt parsers, so that nothing is built on the user's machine (#136).
 - **Consequences:** With Smart App Control on, highlighting can be incomplete after a successful run. The release

@@ -58,7 +58,7 @@ and the one-responsibility-per-function rule.
 
 | Group | Example functions | Changes system? |
 |---|---|---|
-| Preflight | `Invoke-BootstrapPreflight` (step 0), `Test-IsElevated`, `Test-SupportedArchitecture`, `Test-WinGetAvailable`, `Get-ReleaseManifest`, `Confirm-NeovimDowngrade` (the FR-12 prompt), `Confirm-ConfigurationReplace` (the FR-33 prompt), `Test-SameVolume` (the different-drive check) | No |
+| Preflight | `Invoke-BootstrapPreflight` (step 0), `Test-IsElevated`, `Test-SupportedArchitecture`, `Test-WinGetAvailable`, `Get-ReleaseManifest`, `Confirm-NeovimDowngrade` (the FR-12 prompt), `Confirm-ConfigurationReplace` (the FR-33 prompt), `Test-SmartAppControl` and `Confirm-SmartAppControl` (the FR-51 prompt), `Test-SameVolume` (the different-drive check) | No |
 | Wrappers | `Invoke-WinGet`, `Invoke-NeovimHeadless` | Depends on call |
 | Detection | `Find-Executable` (ignores Store alias stubs), `Get-InstalledNeovimVersion`, `Get-DependencyStatus` | No |
 | Installation | `Install-Dependency`, `Install-Neovim`, `Install-TreeSitterCli`, `Update-SessionPath` | Yes |
@@ -82,9 +82,9 @@ bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
   │    Neovim: on PATH but not installed by WinGet? (FR-13); record current version;
   │            newer than pinned → approved by prompt or -AllowNeovimDowngrade? (FR-12)
   │    WinGet still offers every version this run would install?
-  │    Smart App Control on? → warn; continue, or stop to turn it off first (FR-51)
   │    paths: stdpath('config') and stdpath('data') from the installed Neovim,
   │           or computed from the environment if Neovim is not installed (ADR-023)
+  │    Smart App Control on, and a parser to build? → warn; continue, or stop to turn it off first (FR-51)
   │    configuration identical to release? if not, and an existing configuration or plugin data exists:
   │           live folder on a different drive from the backup folder?
   │           approval (FR-33)?

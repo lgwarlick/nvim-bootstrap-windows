@@ -1888,6 +1888,32 @@ function Get-BlockedParser {
     }
 }
 
+function Get-OutdatedParser {
+    <#
+    .SYNOPSIS
+        Returns the names of the pinned tree-sitter parsers that are missing, incomplete, or at another revision; all of
+        them when nvim-treesitter is not installed. Reads only.
+
+    .PARAMETER DataPath
+        Neovim's data folder, stdpath('data') (Get-NeovimPath).
+
+    .PARAMETER PinPath
+        The release's pins. Default: config\lua\config\pins.lua next to this module.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $DataPath,
+        [string] $PinPath = (Join-Path $PSScriptRoot 'config\lua\config\pins.lua')
+    )
+
+    $names = @(Get-TreeSitterParserPin -Path $PinPath)
+    $revisions = Get-TreeSitterParserRevision -DataPath $DataPath -Name $names
+    $names | Where-Object {
+        -not $revisions -or -not (Test-TreeSitterParser -DataPath $DataPath -Name $_ -Revision $revisions[$_])
+    }
+}
+
 function Install-TreeSitterParsers {
     <#
     .SYNOPSIS
@@ -1925,14 +1951,7 @@ function Install-TreeSitterParsers {
         [ValidateRange(10, 86400)] [int] $TimeoutSeconds = 900
     )
 
-    $names = @(Get-TreeSitterParserPin -Path $PinPath)
-    $revisions = Get-TreeSitterParserRevision -DataPath $DataPath -Name $names
-    $getOutdated = {
-        @($names | Where-Object {
-                -not $revisions -or -not (Test-TreeSitterParser -DataPath $DataPath -Name $_ -Revision $revisions[$_])
-            })
-    }
-    $outdated = @(& $getOutdated)
+    $outdated = @(Get-OutdatedParser -DataPath $DataPath -PinPath $PinPath)
     $result = [pscustomobject] @{ Status = 'Unchanged'; Parsers = $outdated; Blocked = @() }
     if ($outdated.Count -eq 0) {
         return $result
@@ -1941,7 +1960,7 @@ function Install-TreeSitterParsers {
         $result.Status = 'WouldInstall'
         return $result
     }
-    if (-not $revisions) {
+    if (-not (Get-TreeSitterParserRevision -DataPath $DataPath -Name $outdated)) {
         throw "nvim-treesitter is not installed in $DataPath, so no tree-sitter parser can be built."
     }
 
@@ -1958,7 +1977,7 @@ function Install-TreeSitterParsers {
         $env:CC = $originalCompiler
     }
 
-    $outdated = @(& $getOutdated)
+    $outdated = @(Get-OutdatedParser -DataPath $DataPath -PinPath $PinPath)
     if ($outdated.Count -gt 0 -and (Test-SmartAppControl)) {
         $result.Blocked = @(Get-BlockedParser -Name $outdated -ErrorOutput @($run.ErrorOutput))
         $outdated = @($outdated | Where-Object { $_ -cnotin $result.Blocked })
@@ -2472,6 +2491,23 @@ function Confirm-ConfigurationReplace {
     return $PSCmdlet.ShouldContinue($query, 'Replace the Neovim configuration')
 }
 
+function Confirm-SmartAppControl {
+    <#
+    .SYNOPSIS
+        Asks whether to continue while Smart App Control is on (FR-51). Returns $true only when the user agrees.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidShouldContinueWithoutForce', '',
+        Justification = 'FR-51: Invoke-BootstrapPreflight continues with -Force and does not call this prompt then.')]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $Message
+    )
+
+    $query = "$Message Continue? Answer No to stop and turn it off first."
+    return $PSCmdlet.ShouldContinue($query, 'Smart App Control is on')
+}
+
 function Test-SameVolume {
     <#
     .SYNOPSIS
@@ -2623,6 +2659,35 @@ function Invoke-BootstrapPreflight {
     Write-BootstrapLog -Path $LogPath -Message ("Configuration current: {0}; existing backup items: {1}" -f
         $configurationCurrent, $(if ($existingNames) { $existingNames } else { 'none' }))
     $backupNeeded = (-not $configurationCurrent) -and $existing.Count -gt 0
+    $warnings = New-Object System.Collections.Generic.List[object]
+    foreach ($warning in $neovimWarnings) {
+        $warnings.Add($warning)
+    }
+
+    # Smart App Control (FR-51, ADR-030): matters only when this run builds a parser. A new configuration always does,
+    # because existing plugin data is moved into the backup.
+    if ((Test-SmartAppControl) -and
+        (-not $configurationCurrent -or @(Get-OutdatedParser -DataPath $paths.Data).Count -gt 0)) {
+        $message = ('Smart App Control is on. It can block the tree-sitter parsers that this run builds. Files of a ' +
+            'blocked language keep the standard highlighting of Neovim.')
+        if ($Preview) {
+            $notes.Add("$message A real run asks whether to continue.")
+        }
+        elseif ($Force -or -not (Test-InteractiveSession)) {
+            Write-Warning $message
+            $warnings.Add($message)
+            Write-BootstrapLog -Path $LogPath -Message $message -Level Warning
+        }
+        elseif (Confirm-SmartAppControl -Message $message) {
+            Write-BootstrapLog -Path $LogPath -Message 'Smart App Control is on; the user chose to continue at the prompt.'
+        }
+        else {
+            throw ('Smart App Control is on, and you chose to stop. To turn it off, open Windows Security, then App & ' +
+                'browser control, then Smart App Control settings. This lowers the protection of the whole PC. Then ' +
+                'run the bootstrapper again.')
+        }
+    }
+
     $backupApproved = $false
     if ($backupNeeded) {
         $backupRoot = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups'
@@ -2662,7 +2727,7 @@ function Invoke-BootstrapPreflight {
         Dependencies   = $dependencies.ToArray()
         NeovimVersion  = $neovim
         AllowDowngrade = $allowDowngrade
-        Warnings       = @($neovimWarnings)
+        Warnings       = $warnings.ToArray()
         Notes          = $notes.ToArray()
         Paths          = $paths
         ConfigurationCurrent = $configurationCurrent

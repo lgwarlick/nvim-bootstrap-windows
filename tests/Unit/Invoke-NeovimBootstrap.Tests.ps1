@@ -47,6 +47,10 @@ Describe 'Invoke-NeovimBootstrap' {
         Mock -ModuleName NeovimBootstrap Get-InstalledNeovimVersion { $script:neovim }
         Mock -ModuleName NeovimBootstrap Confirm-NeovimDowngrade { $script:downgradeAnswer }
         Mock -ModuleName NeovimBootstrap Update-SessionPath { }
+        $script:smartAppControl = $false
+        Mock -ModuleName NeovimBootstrap Test-SmartAppControl { $script:smartAppControl }
+        $script:continueAnswer = $true
+        Mock -ModuleName NeovimBootstrap Confirm-SmartAppControl { $script:continueAnswer }
 
         # Phase 04 step 0: the configuration folders are in the sandbox, empty unless a test adds files.
         $script:neovimPaths = InModuleScope NeovimBootstrap { Get-NeovimPath }
@@ -90,6 +94,88 @@ Describe 'Invoke-NeovimBootstrap' {
             Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter {
                 $Command -eq 'install'
             }
+        }
+    }
+
+    Context 'Smart App Control (FR-51)' {
+        BeforeEach {
+            $script:smartAppControl = $true
+            $script:interactive = $true
+            Mock -ModuleName NeovimBootstrap Test-InteractiveSession { $script:interactive }
+            Mock -ModuleName NeovimBootstrap Install-NeovimConfiguration {
+                [pscustomobject] @{ Status = 'deployed'; Path = $ConfigPath }
+            }
+            Mock -ModuleName NeovimBootstrap Wait-NeovimClosed { }
+            $script:outdatedParsers = @('yaml')
+            Mock -ModuleName NeovimBootstrap Get-OutdatedParser { $script:outdatedParsers }
+
+            function Invoke-Preflight {
+                param([hashtable] $Switches = @{})
+
+                InModuleScope NeovimBootstrap -Parameters @{ Switches = $Switches } {
+                    param($Switches) Invoke-BootstrapPreflight @Switches 3>$null
+                }
+            }
+        }
+
+        It 'exits 3, saying where to turn it off, when the user stops' {
+            $script:continueAnswer = $false
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 3
+            $result.Message | Should -BeLike '*Smart App Control*Windows Security*'
+            Should -Invoke -ModuleName NeovimBootstrap Install-NeovimConfiguration -Times 0 -Exactly
+        }
+
+        It 'continues, and records the answer in the log, when the user agrees' {
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            [System.IO.File]::ReadAllText($result.LogPath) | Should -BeLike '*Smart App Control*continue*prompt*'
+        }
+
+        It 'warns and continues without asking <Case>' -ForEach @(
+            @{ Case = 'with -Force'; Switches = @{ Force = $true }; Interactive = $true }
+            @{ Case = 'in a session that cannot answer'; Switches = @{}; Interactive = $false }
+        ) {
+            $script:interactive = $Interactive
+
+            $preflight = Invoke-Preflight -Switches $Switches
+
+            @($preflight.Warnings) -join ' ' | Should -BeLike '*Smart App Control is on*'
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-SmartAppControl -Times 0 -Exactly
+        }
+
+        It 'reports it in a -WhatIf run without asking (FR-71)' {
+            $preflight = Invoke-Preflight -Switches @{ Preview = $true }
+
+            $preflight.Notes -join ' ' | Should -BeLike '*Smart App Control is on*'
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-SmartAppControl -Times 0 -Exactly
+        }
+
+        It 'asks when only a parser is missing' {
+            Copy-ReleaseConfiguration
+
+            Invoke-Preflight | Out-Null
+
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-SmartAppControl -Times 1 -Exactly
+        }
+
+        It 'says nothing when <Case>' -ForEach @(
+            @{ Case = 'it is off'; On = $false; Current = $false }
+            @{ Case = 'the run builds no parser'; On = $true; Current = $true }
+        ) {
+            $script:smartAppControl = $On
+            if ($Current) {
+                Copy-ReleaseConfiguration
+                $script:outdatedParsers = @()
+            }
+
+            $preflight = Invoke-Preflight
+
+            $preflight.Warnings | Should -BeNullOrEmpty
+            Should -Invoke -ModuleName NeovimBootstrap Confirm-SmartAppControl -Times 0 -Exactly
         }
     }
 

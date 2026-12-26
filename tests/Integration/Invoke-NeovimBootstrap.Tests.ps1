@@ -30,6 +30,7 @@ BeforeAll {
         Mock -ModuleName NeovimBootstrap Test-SupportedArchitecture { $true }
         Mock -ModuleName NeovimBootstrap Test-WinGetAvailable { $true }
         Mock -ModuleName NeovimBootstrap Update-SessionPath { }
+        Mock -ModuleName NeovimBootstrap Test-SmartAppControl { $false }
         Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $false }
         Mock -ModuleName NeovimBootstrap Invoke-WinGet {
             switch ($Command) {
