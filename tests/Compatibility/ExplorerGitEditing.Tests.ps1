@@ -178,6 +178,11 @@ result.focused = lua('return vim.bo.filetype')
 input(' e')
 result.closed = wait_for(tree .. 'return tree == nil')
 
+-- A folder change, then a third change in the file.
+result.folder_autocmds = lua('return #vim.api.nvim_get_autocmds({ group = "gitsigns", event = "DirChanged" })')
+lua('vim.cmd.cd("closed"); vim.api.nvim_buf_set_lines(0, 9, 10, false, { "changed" })')
+result.signs_after_cd = wait_for('return #(require("gitsigns").get_hunks() or {}) == 3')
+
 -- Not v:errmsg: gitsigns.nvim opens folds with :silent!, which sets it when there is no fold.
 result.messages = lua('return vim.fn.execute("messages")')
 vim.fn.jobstop(child)
@@ -186,6 +191,9 @@ io.stdout:write(vim.json.encode(result))
         $typeRun = Invoke-SandboxNeovim -ArgumentList '--clean', '--cmd', "lua vim.g.project = [[$project]]",
             "+luafile $typeScript", '+qa!'
         $typed = ConvertFrom-Json -InputObject ($typeRun.Output -join "`n")
+
+        # gitsigns.nvim stops its setup early when Git is not on PATH.
+        $noGitRun = Invoke-SandboxNeovim -ArgumentList '--cmd', "lua vim.env.PATH = ''", '+lua vim.wait(500)', '+qa!'
     }
 
     AfterAll {
@@ -235,6 +243,19 @@ io.stdout:write(vim.json.encode(result))
         It 'finds the changes, and moves between them with ]c and [c' {
             $typed.attached | Should -BeTrue
             $typed.hunks | Should -Be 5, 15, 5
+        }
+
+        It 'does not restart its folder watcher when the folder changes, which can make Neovim hang on Windows' {
+            $typed.folder_autocmds | Should -Be 0
+        }
+
+        It 'still finds changes after the folder changes' {
+            $typed.signs_after_cd | Should -BeTrue
+        }
+
+        It 'shows only its own message when Git is not on PATH' {
+            $noGitRun.ErrorOutput -join "`n" | Should -Match 'git not in path'
+            $noGitRun.ErrorOutput -join "`n" | Should -Not -Match 'Failed to run|Invalid|stack traceback'
         }
     }
 

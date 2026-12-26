@@ -46,7 +46,7 @@ Per area:
 | Tree-sitter | nvim-treesitter `main`: highlighting enabled for the parsers in `pins.lua`; parsers are installed only by the bootstrapper. |
 | Completion | blink.cmp `default` keymap preset, prebuilt Rust fuzzy matcher, completion kinds rendered without Nerd Font glyphs. |
 | Explorer | neo-tree.nvim toggled by `<leader>e`, with icons that render without a Nerd Font. |
-| Git, editing | gitsigns.nvim and nvim-autopairs with defaults. |
+| Git, editing | gitsigns.nvim and nvim-autopairs with defaults, except that gitsigns.nvim does not restart its folder watcher when the current folder changes, because that can make Neovim hang on Windows (#142). |
 
 ### Step 7 — Plugins and tools (bootstrapper)
 Each runs headless Neovim through `Invoke-NeovimHeadless` with an explicit timeout, and verifies its result:
