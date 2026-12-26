@@ -1997,6 +1997,53 @@ function Install-TreeSitterParsers {
     return $result
 }
 
+# --- Verification ---------------------------------------------------------------------------------------------------
+# Step 8 (ARCHITECTURE.md, Execution flow).
+
+function Test-NeovimSetup {
+    <#
+    .SYNOPSIS
+        Starts headless Neovim with the deployed configuration and checks that it reports nothing. Installs nothing and
+        changes no configuration or plugin file.
+
+    .DESCRIPTION
+        Returns Verified ($true when nothing was reported) and Problems (the lines that Neovim reported). A start that
+        fails or takes too long is a terminating error.
+
+        Neovim is started as the user starts it, without NVIM_BOOTSTRAP_INSTALL. The release configuration shows no
+        message on a clean start, so every message counts: headless Neovim writes errors, deprecation warnings, and
+        the message about missing plugins to its error output, and exits with 0 after most of them.
+
+        Neovim stays open for a second after startup, so that errors in work scheduled for later are reported too.
+
+    .PARAMETER TimeoutSeconds
+        How long Neovim may take.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [ValidateRange(10, 86400)] [int] $TimeoutSeconds = 120
+    )
+
+    # A command given with + runs before startup has finished, so it only arranges the exit.
+    $exitCommand = "+autocmd VimEnter * ++once lua vim.defer_fn(function() vim.cmd('qa!') end, 1000)"
+    $original = $env:NVIM_BOOTSTRAP_INSTALL
+    $env:NVIM_BOOTSTRAP_INSTALL = $null
+    try {
+        # -i NONE: neither read nor write the user's history file (ShaDa).
+        $run = Invoke-NeovimHeadless -ArgumentList '-i', 'NONE', $exitCommand -TimeoutSeconds $TimeoutSeconds
+    }
+    finally {
+        $env:NVIM_BOOTSTRAP_INSTALL = $original
+    }
+
+    $problems = @($run.ErrorOutput | Where-Object { $_ -match '\S' })
+    [pscustomobject] @{
+        Verified = ($problems.Count -eq 0)
+        Problems = $problems
+    }
+}
+
 # --- Installation ---------------------------------------------------------------------------------------------------
 # Steps 1-3 (ARCHITECTURE.md, Execution flow). Every install goes through ShouldProcess.
 
