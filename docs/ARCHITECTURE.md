@@ -27,6 +27,7 @@ How the bootstrapper is built. What it must do is in [REQUIREMENTS.md](REQUIREME
 | `src/bootstrap.ps1` | Entry point |
 | `src/NeovimBootstrap.psd1` / `.psm1` | Module manifest and module with all functions |
 | `src/ReleaseManifest.psd1` | Machine-readable Tier A and Tier B versions and WinGet IDs (mirrors COMPATIBILITY.md; ADR-018) |
+| `src/zig-cc.cmd` | The C compiler that tree-sitter-cli uses to build parsers: calls Zig (COMPATIBILITY.md, known issue 6) |
 | `src/config/` | The Neovim configuration that gets deployed (structure below; ADR-019) |
 | `src/config/lazy-lock.json` | Plugin commit pins (mirrors PLUGINS.md) |
 | `scripts/Invoke-Tests.ps1` | Runs the Pester suites |
@@ -81,6 +82,7 @@ bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
   │    Neovim: on PATH but not installed by WinGet? (FR-13); record current version;
   │            newer than pinned → approved by prompt or -AllowNeovimDowngrade? (FR-12)
   │    WinGet still offers every version this run would install?
+  │    Smart App Control on? → warn; continue, or stop to turn it off first (FR-51)
   │    paths: stdpath('config') and stdpath('data') from the installed Neovim,
   │           or computed from the environment if Neovim is not installed (ADR-023)
   │    configuration identical to release? if not, and an existing configuration or plugin data exists:

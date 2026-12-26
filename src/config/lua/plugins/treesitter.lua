@@ -3,6 +3,21 @@
 
 local pins = require('config.pins')
 
+-- Returns true when the language's parser is loaded. Neovim raises an error when a parser is installed but Windows does
+-- not load it, for example because Smart App Control blocks it (FR-50). That is reported once for each language.
+local reported = {}
+local function load_parser(language)
+  local ok, result = pcall(vim.treesitter.language.add, language)
+  if ok then
+    return result
+  end
+  if not reported[language] then
+    reported[language] = true
+    vim.notify(('Highlighting is limited: the %s parser could not be loaded.'):format(language), vim.log.levels.WARN)
+  end
+  return false
+end
+
 return {
   'nvim-treesitter/nvim-treesitter',
   config = function()
@@ -14,7 +29,7 @@ return {
         desc = 'Highlight ' .. language .. ' with tree-sitter',
         callback = function(event)
           -- Without its parser, a file keeps Neovim's standard syntax highlighting.
-          if vim.treesitter.language.add(language) then
+          if load_parser(language) then
             vim.treesitter.start(event.buf, language)
           end
         end,

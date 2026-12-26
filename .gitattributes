@@ -2,3 +2,6 @@
 # so its bytes must be the same in every checkout, whatever core.autocrlf is set to. Neovim and Lua accept LF on
 # Windows. Validation fails if a file under src/config has a CRLF line ending.
 src/config/** text eol=lf
+
+# cmd.exe needs CRLF line endings.
+*.cmd text eol=crlf

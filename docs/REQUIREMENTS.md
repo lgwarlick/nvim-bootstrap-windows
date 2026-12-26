@@ -61,7 +61,8 @@ demonstrated.
 
 | ID | Requirement | Verified by |
 |---|---|---|
-| FR-50 | Provide language server, formatting, linting, and syntax highlighting for PowerShell, Terraform, and YAML, using the tools listed in PLUGINS.md. | Release compatibility check (headless) |
+| FR-50 | Provide language server, formatting, linting, and syntax highlighting for PowerShell, Terraform, and YAML, using the tools listed in PLUGINS.md. Exception: if Smart App Control blocks a tree-sitter parser, the run reports it and continues, files of that language keep Neovim's standard highlighting, and the next run tries again (ADR-030). | Release compatibility check (headless); unit tests: blocked parser |
+| FR-51 | If Smart App Control is on, say so before making any change, explain that it can block tree-sitter parsers, and let the user continue or stop. A run that cannot ask, or that uses `-Force`, warns and continues. Never change the setting. | Unit tests: on / off; continue / stop; `-Force`; non-interactive |
 
 ### Rollback and recovery
 

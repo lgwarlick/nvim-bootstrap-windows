@@ -175,6 +175,16 @@ io.stdout:write(vim.json.encode(result))
         $menuRun = Invoke-SandboxNeovim -ArgumentList '--clean', "+luafile $menuScript", '+qa!'
         $menu = ConvertFrom-Json -InputObject ($menuRun.Output -join "`n")
 
+        # A normal start with parsers that Windows cannot load, as when Smart App Control blocks them.
+        $parserFolder = Join-Path $dataPath 'site\parser'
+        New-Item -ItemType Directory -Path $parserFolder | Out-Null
+        foreach ($language in 'powershell', 'terraform', 'hcl', 'yaml') {
+            [System.IO.File]::WriteAllText((Join-Path $parserFolder "$language.so"), 'damaged')
+        }
+        $unloadableRun = Invoke-SandboxNeovim -ArgumentList $probeArguments
+        $unloadable = ConvertFrom-Json -InputObject ($unloadableRun.Output -join "`n")
+        Remove-Item -LiteralPath $parserFolder -Recurse
+
         # 4. A normal start with a damaged matcher, which blink.cmp would download again.
         [System.IO.File]::WriteAllText($library, 'damaged')
         $damagedRun = Invoke-SandboxNeovim -ArgumentList $probeArguments
@@ -212,6 +222,22 @@ io.stdout:write(vim.json.encode(result))
             $missing.files.PSObject.Properties.Value.active | Should -Not -Contain $true
             $missing.errmsg | Should -BeNullOrEmpty
             $parserFolderAfterMissing | Should -BeFalse
+        }
+    }
+
+    Context 'parsers that cannot be loaded' {
+        It 'opens the files with standard highlighting and no error' {
+            $unloadable.files.PSObject.Properties.Value.active | Should -Not -Contain $true
+            $unloadable.errmsg | Should -BeNullOrEmpty
+            $unloadableRun.ErrorOutput | Where-Object { $_ -and $_ -notlike 'Highlighting is limited:*' } |
+                Should -BeNullOrEmpty
+        }
+
+        It 'says so once for each language' {
+            $messages = @($unloadableRun.ErrorOutput | Where-Object { $_ -like 'Highlighting is limited:*' })
+
+            $messages.Count | Should -Be 4
+            $messages -join "`n" | Should -BeLike '*the terraform parser could not be loaded*'
         }
     }
 
