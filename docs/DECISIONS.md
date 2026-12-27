@@ -197,11 +197,15 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Status:** Accepted (2026-12-27). Confirmed in issue #109.
 - **Context:** On Windows, mason.nvim documents needing GNU tar plus an archiver such as 7-Zip. Windows 11's built-in
   `tar.exe` is bsdtar, not GNU tar.
-- **Decision:** Install 7-Zip (Tier B). Use Windows' built-in `tar.exe`; GNU tar is not provided.
+- **Decision:** Use Windows' built-in `tar.exe`. Neither GNU tar nor 7-Zip is a dependency. The proposal included 7-Zip;
+  the owner removed it on 2026-12-27 (#147).
 - **Evidence:** Every program that Neovim started during a full install of the pinned tools and parsers was recorded.
-  Mason installs every pinned tool without running `tar`: its zip files are unpacked by Windows PowerShell. The command
-  that Mason uses for `.tar.gz` files also works with bsdtar 3.8.9. nvim-treesitter unpacks all four parsers with bsdtar.
-- **Consequences:** No pinned tool uses 7-Zip either. Whether it stays a dependency is a separate decision (#147).
+  Mason installs every pinned tool without running `tar` or 7-Zip: its zip files are unpacked by Windows PowerShell. The
+  command that Mason uses for `.tar.gz` files also works with bsdtar 3.8.9. nvim-treesitter unpacks all four parsers with
+  bsdtar. The release compatibility check passes when Mason cannot find 7-Zip.
+- **Consequences:** Changes the dependency list in ADR-007. #147 removes 7-Zip from the requirements, the release
+  manifest, and the code. A later release that pins a tool in another archive format, such as `.tar.xz`, must check this
+  again. A 7-Zip that is already on a user's machine is left alone.
 
 ## ADR-016: Backup location
 
