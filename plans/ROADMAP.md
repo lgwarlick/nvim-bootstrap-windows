@@ -61,7 +61,7 @@ This table assigns each item to a phase. Progress on each item is tracked in its
 | ADR-014: confirm Zig builds tree-sitter parsers, or fall back to LLVM | DECISIONS.md | 05 |
 | ADR-015: confirm Mason works with Windows `tar.exe` (bsdtar) | DECISIONS.md | 05 |
 | nui.nvim and conform.nvim pins confirmed | PLUGINS.md | 05 |
-| Known issue 1: expose 7-Zip to Mason without changing unrelated settings | COMPATIBILITY.md | 05 |
+| Known issue 1: expose 7-Zip to Mason without changing unrelated settings (settled: not needed, ADR-015) | COMPATIBILITY.md | 05 |
 | Known issue 2: ignore the Python Store alias in detection | COMPATIBILITY.md | 03 |
 | Known issue 3: refresh session PATH after installs | COMPATIBILITY.md | 03 |
 | Known issue 4: report when a WinGet version is no longer available | COMPATIBILITY.md | 03 (installs), 06 (rollback) |

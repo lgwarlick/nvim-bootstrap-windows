@@ -43,7 +43,7 @@ BeforeAll {
     function Get-ValidManifest {
         $manifest = Get-SampleReleaseManifest
         $manifest.Dependencies += @{
-            Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = $null; TestedVersion = '26.06'
+            Name = 'Extra'; WinGetId = 'Any.Extra'; Command = 'extra'; MinimumVersion = $null; TestedVersion = '26.06'
         }
         return $manifest
     }
@@ -68,11 +68,15 @@ Describe 'Get-ReleaseManifest' {
         It 'lists every Tier B dependency in COMPATIBILITY.md, each with a command name' {
             $ids = @($manifest.Dependencies | ForEach-Object { $_.WinGetId } | Sort-Object)
 
-            $ids -join ',' | Should -Be (@('7zip.7zip', 'Git.Git', 'Hashicorp.Terraform',
+            $ids -join ',' | Should -Be (@('Git.Git', 'Hashicorp.Terraform',
                     'OpenJS.NodeJS.LTS', 'Python.Python.3.14', 'zig.zig') -join ',')
             foreach ($dependency in $manifest.Dependencies) {
                 $dependency.Command | Should -Not -BeNullOrEmpty
             }
+        }
+
+        It 'does not include 7-Zip, which nothing in the release uses (ADR-015)' {
+            "$($manifest.Dependencies | ForEach-Object { $_.Name; $_.WinGetId; $_.Command })" | Should -Not -Match '7-?z'
         }
     }
 
@@ -96,8 +100,8 @@ Describe 'Get-ReleaseManifest' {
             Get-ReleaseManifest -Path $Path
         }
 
-        $sevenZip = @($manifest.Dependencies | Where-Object { $_.WinGetId -eq '7zip.7zip' })[0]
-        $sevenZip.MinimumVersion | Should -BeNullOrEmpty
+        $extra = @($manifest.Dependencies | Where-Object { $_.WinGetId -eq 'Any.Extra' })[0]
+        $extra.MinimumVersion | Should -BeNullOrEmpty
     }
 
     It 'fails when the file does not exist' {

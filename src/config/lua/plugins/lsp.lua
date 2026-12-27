@@ -3,15 +3,6 @@
 
 local pins = require('config.pins')
 
--- Mason looks for 7z on PATH, but the 7-Zip installer does not add its folder (COMPATIBILITY.md, known issue 1).
--- This changes PATH only inside Neovim. The bootstrapper looks for 7-Zip in the same folder.
-local function add_7zip_to_path()
-  local folder = (vim.env.ProgramFiles or '') .. '\\7-Zip'
-  if vim.fn.executable('7z') == 0 and vim.uv.fs_stat(folder .. '\\7z.exe') then
-    vim.env.PATH = vim.env.PATH .. ';' .. folder
-  end
-end
-
 -- Starts the PowerShell language server on Windows PowerShell 5.1, which is part of Windows (ADR-029). nvim-lspconfig's
 -- own command cannot set the execution policy, and Windows allows no script by default. The policy given here is for
 -- this one process only.
@@ -39,7 +30,6 @@ return {
   {
     'mason-org/mason.nvim',
     config = function()
-      add_7zip_to_path()
       require('mason').setup({
         registries = { pins.mason_registry },
         registry_cache = { refresh = false },

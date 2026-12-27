@@ -127,7 +127,7 @@ BeforeAll {
             Sandbox      = Enter-TestSandbox -TestDrivePath $TestDrive
         }
         Assert-TestSandbox -TestDrivePath $TestDrive
-        # 7-Zip is also looked for under Program Files; keep that lookup inside the sandbox.
+        # Neovim is also looked for under Program Files; keep that lookup inside the sandbox.
         $env:ProgramFiles = Join-Path $state.Sandbox.Root 'Program Files'
         $env:PATH = ''
         return $state

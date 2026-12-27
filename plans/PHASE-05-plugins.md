@@ -61,8 +61,7 @@ Each runs headless Neovim through `Invoke-NeovimHeadless` with an explicit timeo
 - **Repair mode:** if the configuration is current but plugin data is missing or incomplete, install only what is
   missing (ROLLBACK.md, When a backup is made). FR-34 applies: a running Neovim stops the run in step 0, and the
   step 5 recheck runs before any repair (ADR-025).
-- Make 7-Zip available to Mason without changing persistent environment settings (known issue 1). Candidate: add
-  7-Zip's folder to `PATH` inside Neovim only (`vim.env.PATH`), for both headless and normal sessions.
+- 7-Zip is not needed by the pinned tools, so it is not installed or made available to Mason (known issue 1, ADR-015).
 
 ### Step 8 — Verify
 - `Test-NeovimSetup`: headless Neovim starts with the deployed configuration and reports no errors.
