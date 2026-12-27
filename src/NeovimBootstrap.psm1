@@ -129,9 +129,9 @@ function Invoke-WinGet {
 
     .DESCRIPTION
         Always passes --exact, --disable-interactivity, and --accept-source-agreements; install also passes
-        --accept-package-agreements and --silent. An exit code other than 0 is a terminating error unless it is a
-        benign code for that command (such as "already installed"); a benign code is returned for the caller to act
-        on. Only install changes the system, so only install is skipped by -WhatIf.
+        --accept-package-agreements, --silent, and --scope machine (ADR-031). An exit code other than 0 is a
+        terminating error unless it is a benign code for that command (such as "already installed"); a benign code is
+        returned for the caller to act on. Only install changes the system, so only install is skipped by -WhatIf.
 
     .PARAMETER Command
         The WinGet command: list, show, or install.
@@ -164,7 +164,7 @@ function Invoke-WinGet {
     }
     $arguments += @('--disable-interactivity', '--accept-source-agreements')
     if ($Command -eq 'install') {
-        $arguments += @('--accept-package-agreements', '--silent')
+        $arguments += @('--accept-package-agreements', '--silent', '--scope', 'machine')
         if (-not $PSCmdlet.ShouldProcess("$Id $Version", 'Install with WinGet')) {
             return
         }

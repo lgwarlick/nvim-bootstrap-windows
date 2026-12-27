@@ -39,6 +39,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-028](#adr-028-rollback-scope-and-method-revised) | Rollback scope and method (revised) | Accepted |
 | [ADR-029](#adr-029-windows-powershell-51-for-the-powershell-language-server) | Windows PowerShell 5.1 for the PowerShell language server | Accepted |
 | [ADR-030](#adr-030-smart-app-control-can-block-a-parser) | Smart App Control can block a parser | Accepted |
+| [ADR-031](#adr-031-install-programs-for-the-whole-machine) | Install programs for the whole machine | Accepted |
 
 ---
 
@@ -480,3 +481,19 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   compatibility check runs with it off, because a blocked parser would hide a real failure. Rejected for 1.0.0:
   building a blocked parser again until one is allowed (works around a security feature); refusing to run while it is
   on; signed parsers (need a certificate and a build process).
+
+## ADR-031: Install programs for the whole machine
+
+- **Status:** Accepted (2026-12-27). Decided in issue #149.
+- **Context:** Some WinGet packages can be installed for one user or for the whole machine. Without a choice, Terraform,
+  Zig, and tree-sitter-cli were installed for one user on the reference test device. WinGet refuses to update or
+  uninstall such a package from an elevated session, and the bootstrapper always runs elevated (ADR-006). A later
+  release could then not replace tree-sitter-cli, which must have an exact version (FR-20). Seen with Terraform.
+- **Decision:** Every WinGet install uses `--scope machine`. All six packages offer it at their pinned versions.
+- **Consequences:**
+  - The programs are available to every account on the machine. Terraform, Zig, and tree-sitter-cli are found through
+    `%ProgramFiles%\WinGet\Links`, which WinGet adds to the machine PATH.
+  - A program that the user already has is still left alone at an acceptable version (ADR-007), also if it was installed
+    for one user. If such a tree-sitter-cli has another version, the pinned one is installed next to it. The session's
+    PATH has the machine entries first, so the pinned one is found.
+  - A release that adds a package must check that it offers a machine-wide install.
