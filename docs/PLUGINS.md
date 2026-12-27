@@ -114,9 +114,4 @@ the release compatibility check, not by this table.
 
 ## Open questions
 
-- **nui.nvim pin:** the policy selects tag `0.4.0` (2025-05-03), which is 10 commits behind `main`. neo-tree
-  `3.42.0` (2026-09-01) may depend on newer nui code. Confirm in the compatibility check; fall back to
-  `main` @ `10fc361835c856ba4233ef5ea135b919bf3dce97` if it fails.
-- **conform.nvim pin:** `v9.1.0` (2025-08-21) is the newest tag but predates Neovim 0.12 by months. Confirm in the
-  compatibility check.
-- **GNU tar for Mason:** tracked in [ADR-015](DECISIONS.md#adr-015-archive-tools-for-mason).
+None.

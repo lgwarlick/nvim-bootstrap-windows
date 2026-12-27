@@ -39,7 +39,7 @@ unchanged. If below the minimum, the bootstrapper stops (FR-21, FR-22).
 | Python | `Python.Python.3.14` | 3.10 | 3.14.10 | yamllint 1.38.0 (`requires_python`) |
 | Terraform CLI | `Hashicorp.Terraform` | 1.0.0 | 1.17.2 | Used for `terraform fmt`; no pinned tool states a minimum, so 1.0.0 (first release with Terraform's language stability guarantees) |
 | 7-Zip | `7zip.7zip` | None (any version) | 26.06 | Archiver required by mason.nvim on Windows; no minimum documented |
-| Zig (C compiler) | `zig.zig` | 0.17.1 | 0.17.1 | Proposed in ADR-014; minimum equals tested until proven otherwise |
+| Zig (C compiler) | `zig.zig` | 0.17.1 | 0.17.1 | ADR-014; minimum equals tested, because no older version was tested |
 
 PowerShell 7 is not needed. The bootstrapper and the PowerShell language server inside Neovim both run on Windows
 PowerShell 5.1 (ADR-029).
@@ -51,7 +51,7 @@ Used as-is; never installed or replaced by the bootstrapper.
 | Component | Used by | Notes |
 |---|---|---|
 | `curl.exe` | nvim-treesitter, mason.nvim, blink.cmp | In Windows PowerShell 5.1, `curl` is an alias for `Invoke-WebRequest`; code must call `curl.exe` explicitly. |
-| `tar.exe` | nvim-treesitter, mason.nvim | Windows ships bsdtar (3.8.9 on the test device); mason.nvim documents GNU tar. See ADR-015. |
+| `tar.exe` | nvim-treesitter, mason.nvim | Windows ships bsdtar (3.8.9 on the test device); mason.nvim documents GNU tar, which is not needed (ADR-015). |
 | Windows PowerShell 5.1 | Bootstrapper, PowerShell language server | The editor checks every PowerShell script as 5.1: syntax that only PowerShell 7 has is reported as an error (ADR-029). |
 
 ## Development tools
@@ -90,13 +90,16 @@ The device the first release is verified on (ADR-012). Recorded so results can b
 
 | Item | Value |
 |---|---|
-| OS | Windows 11 Pro 10.0.26200, x64 |
+| OS (2026-12-27) | Windows 11 Pro 10.0.26300, x64 |
 | Windows PowerShell | 5.1.26100 |
-| Already installed (2026-11-25) | Neovim 0.12.6 (machine scope), Git 2.56.0, Node.js 24.18.0, Python 3.14.6, Terraform 1.16.6 |
-| Not installed (2026-11-25) | PowerShell 7, 7-Zip, Zig, tree-sitter-cli |
+| Installed before the project (2026-11-25) | Neovim 0.12.6 (machine scope), Git 2.56.0, Node.js 24.18.0, Python 3.14.6, Terraform 1.16.6 |
+| Installed for the project (2026-12-25) | 7-Zip 26.06, Zig 0.17.1, tree-sitter-cli 0.27.2 |
+| Not installed (2026-12-27) | PowerShell 7 |
+| Also present | Visual Studio Build Tools 2026 (MSVC; see known issue 6) |
 
-The installed versions are newer than the minimums but not identical to the tested versions, which exercises the
-"present and acceptable, leave unchanged" path (FR-21).
+Git, Node.js, Python, and Terraform are newer than the minimums but older than the tested versions, which exercises the
+"present and acceptable, leave unchanged" path (FR-21). The release compatibility check on this device therefore runs
+with these versions, not with the tested ones. The other programs are at their tested versions.
 
 ## Windows PowerShell 5.1 coding constraints
 
@@ -116,7 +119,7 @@ Code must run on Windows PowerShell 5.1. Not available or behaving differently i
 To be resolved in the phase that owns them; none may be worked around silently.
 
 1. **7-Zip is not on PATH.** The 7-Zip installer does not add itself to PATH, but mason.nvim looks for `7z` on PATH.
-   A way to expose it to Neovim without changing unrelated settings must be chosen (Phase 03/05).
+   **Resolved (Phase 05):** `lua/plugins/lsp.lua` adds 7-Zip's folder to PATH inside Neovim only.
 2. **Python Store alias.** Windows can provide a `python.exe` App Execution Alias that opens the Microsoft Store
    instead of running Python. Detection must not treat that stub as an installed Python (Phase 03). Detection ignores
    every App Execution Alias, as nothing is assumed to come from the Microsoft Store (REQUIREMENTS.md, Assumptions).
@@ -126,12 +129,13 @@ To be resolved in the phase that owns them; none may be worked around silently.
    rollback (FR-61), rely on WinGet still offering that version. Failure to find it must be reported clearly
    (Phase 03/06).
 5. **lazy.nvim and luarocks.** lazy.nvim enables luarocks support by default. No approved plugin needs it, so it
-   must be disabled to keep health checks clean (Phase 05).
+   must be disabled to keep health checks clean. **Resolved (Phase 05):** `lua/config/lazy.lua` turns it off, and
+   `:checkhealth lazy` reports no errors.
 6. **tree-sitter-cli does not find Zig.** tree-sitter-cli chooses its compiler with the Rust `cc` crate, which on
    Windows looks only for MSVC unless the `CC` environment variable names another compiler. Installing Zig is
-   therefore not enough (ADR-014). A way to select it for Neovim only, without changing persistent environment
-   settings, must be chosen (Phase 05), as in issue 1. Observed on the reference test device on 2026-12-25 with the
-   tested versions and one sample parser (JSON):
+   therefore not enough (ADR-014). **Resolved (Phase 05):** the bootstrapper selects it for Neovim only, as chosen
+   below, and the release compatibility check confirms that Zig built the parsers. Observed on
+   the reference test device on 2026-12-25 with the tested versions and one sample parser (JSON):
    - `CC` set to `zig cc` fails: the `cc` crate adds `--target=x86_64-pc-windows-msvc`, a name Zig rejects
      (`UnknownOperatingSystem`). Adding a `-target` option to `CC` does not help.
    - `CC` set to the path of a small wrapper script that changes that name to `x86_64-windows-gnu` and calls `zig cc`
@@ -145,4 +149,4 @@ To be resolved in the phase that owns them; none may be worked around silently.
 
 ## Open questions
 
-None. Unresolved items are tracked under Known compatibility issues and the Proposed ADRs in DECISIONS.md.
+- **7-Zip:** no pinned tool uses it. Whether it stays a dependency is tracked in #147.

@@ -22,8 +22,8 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-011](#adr-011-rollback-scope) | Rollback scope | Superseded by ADR-020 |
 | [ADR-012](#adr-012-x64-only-for-the-first-release) | x64 only for the first release | Accepted |
 | [ADR-013](#adr-013-pester-version) | Pester version | Accepted |
-| [ADR-014](#adr-014-c-compiler-zig) | C compiler: Zig | Proposed |
-| [ADR-015](#adr-015-archive-tools-for-mason) | Archive tools for Mason | Proposed |
+| [ADR-014](#adr-014-c-compiler-zig) | C compiler: Zig | Accepted |
+| [ADR-015](#adr-015-archive-tools-for-mason) | Archive tools for Mason | Accepted |
 | [ADR-016](#adr-016-backup-location) | Backup location | Accepted |
 | [ADR-017](#adr-017-powershell-7-for-the-powershell-language-server) | PowerShell 7 for the PowerShell language server | Superseded by ADR-029 |
 | [ADR-018](#adr-018-pins-are-data-files-validated-against-documents) | Pins are data files, validated against documents | Accepted |
@@ -183,22 +183,25 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 
 ## ADR-014: C compiler: Zig
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-27). Confirmed by the release compatibility check in issue #109.
 - **Context:** nvim-treesitter `main` builds parsers with tree-sitter-cli, which needs a C compiler. LLVM's WinGet
   package is a machine-scope installer; Zig (`zig.zig`) is a portable single binary.
-- **Proposed decision:** Use Zig as the C compiler (Tier B).
-- **Open:** Not yet proven that tree-sitter-cli can build every pinned parser with Zig on Windows. It does not find
-  Zig by itself, and setting `CC` to `zig cc` is not enough (COMPATIBILITY.md, known issue 6). The release
-  compatibility check confirms or rejects this. Fallback: LLVM (`LLVM.LLVM`).
+- **Decision:** Use Zig as the C compiler (Tier B).
+- **Evidence:** All four pinned parsers build with Zig 0.17.1 and highlight. The check also confirms that Zig built them
+  and not MSVC, which the reference test device has.
+- **Consequences:** tree-sitter-cli does not find Zig by itself, so the bootstrapper names a wrapper script for it
+  (COMPATIBILITY.md, known issue 6). The fallback, LLVM (`LLVM.LLVM`), is not needed.
 
 ## ADR-015: Archive tools for Mason
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-27). Confirmed in issue #109.
 - **Context:** On Windows, mason.nvim documents needing GNU tar plus an archiver such as 7-Zip. Windows 11's built-in
   `tar.exe` is bsdtar, not GNU tar.
-- **Proposed decision:** Install 7-Zip (Tier B). Use Windows' built-in `tar.exe` if Mason accepts it; otherwise
-  decide how to provide GNU tar (for example, the copy bundled with Git for Windows).
-- **Open:** Whether Mason works with bsdtar is confirmed by the release compatibility check.
+- **Decision:** Install 7-Zip (Tier B). Use Windows' built-in `tar.exe`; GNU tar is not provided.
+- **Evidence:** Every program that Neovim started during a full install of the pinned tools and parsers was recorded.
+  Mason installs every pinned tool without running `tar`: its zip files are unpacked by Windows PowerShell. The command
+  that Mason uses for `.tar.gz` files also works with bsdtar 3.8.9. nvim-treesitter unpacks all four parsers with bsdtar.
+- **Consequences:** No pinned tool uses 7-Zip either. Whether it stays a dependency is a separate decision (#147).
 
 ## ADR-016: Backup location
 
