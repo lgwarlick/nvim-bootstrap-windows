@@ -43,7 +43,8 @@ different drive, configuration approval, Neovim running).
 
 ### Wrappers
 - `Invoke-WinGet`: the only place `winget.exe` is called. Always passes `--exact`, `--disable-interactivity`,
-  `--accept-source-agreements`, and for installs `--accept-package-agreements` and `--silent`. Checks the exit
+  `--accept-source-agreements`, and for installs `--accept-package-agreements`, `--silent`, and `--scope machine`
+  (ADR-031). Checks the exit
   code; named benign codes only (ARCHITECTURE.md, Error handling).
 - `Invoke-NeovimHeadless`: the only place `nvim.exe` is called (used here for `nvim --version`; later phases add
   more).

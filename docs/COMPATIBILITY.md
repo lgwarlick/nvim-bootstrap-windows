@@ -19,7 +19,8 @@ proves a release works out of the box.
 
 ## Tier A — release-owned, exact versions
 
-Installed at exactly these versions. A different version is a different release (ADR-002).
+Installed at exactly these versions, for the whole machine (ADR-031). A different version is a different release
+(ADR-002).
 
 | Component | WinGet ID | Version | Notes |
 |---|---|---|---|
@@ -29,7 +30,7 @@ Installed at exactly these versions. A different version is a different release 
 
 ## Tier B — shared, tested minimum
 
-If missing, the bootstrapper installs the **tested** version. If present at or above the **minimum**, it is left
+If missing, the bootstrapper installs the **tested** version, for the whole machine (ADR-031). If present at or above the **minimum**, it is left
 unchanged. If below the minimum, the bootstrapper stops (FR-21, FR-22).
 
 | Component | WinGet ID | Minimum | Tested | Minimum comes from |
@@ -91,7 +92,7 @@ The device the first release is verified on (ADR-012). Recorded so results can b
 |---|---|
 | OS (2026-12-27) | Windows 11 Pro 10.0.26300, x64 |
 | Windows PowerShell | 5.1.26100 |
-| Installed (2026-12-27) | Neovim 0.12.6 (machine scope), Git 2.56.1, Node.js 26.13.1, Python 3.14.10, Terraform 1.17.2 (machine scope), Zig 0.17.1, tree-sitter-cli 0.27.2 |
+| Installed for the whole machine (2026-12-27) | Neovim 0.12.6, Git 2.56.1, Node.js 26.13.1, Python 3.14.10, Terraform 1.17.2, Zig 0.17.1, tree-sitter-cli 0.27.2 |
 | Not installed (2026-12-27) | PowerShell 7 |
 | Also present | 7-Zip 26.06 (not used, ADR-015); Visual Studio Build Tools 2026 (MSVC; see known issue 6) |
 

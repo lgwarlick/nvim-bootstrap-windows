@@ -49,7 +49,7 @@ Describe 'Invoke-WinGet' {
         @{ Command = 'show'; Version = '0.12.6'
             Expected = 'show --id Neovim.Neovim --exact --version 0.12.6 --disable-interactivity --accept-source-agreements' }
         @{ Command = 'install'; Version = '0.12.6'
-            Expected = 'install --id Neovim.Neovim --exact --version 0.12.6 --disable-interactivity --accept-source-agreements --accept-package-agreements --silent' }
+            Expected = 'install --id Neovim.Neovim --exact --version 0.12.6 --disable-interactivity --accept-source-agreements --accept-package-agreements --silent --scope machine' }
     ) {
         InModuleScope NeovimBootstrap -Parameters @{ Command = $Command; Version = $Version } {
             param($Command, $Version)
