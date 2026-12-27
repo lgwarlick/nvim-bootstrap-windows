@@ -112,7 +112,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Decision:**
   - **Tier A — release-owned, exact version:** Neovim, tree-sitter-cli, Mason registry and Mason tools.
   - **Tier B — shared, tested minimum:** Git, Node.js, Python, PowerShell 7 (ADR-017; removed by
-    ADR-029), Terraform CLI, 7-Zip, C compiler. If missing,
+    ADR-029), Terraform CLI, 7-Zip (removed by ADR-015), C compiler. If missing,
     install the release's tested version via WinGet. If present at or above the minimum, leave unchanged. If below
     the minimum, stop (FR-22).
 - **Consequences:** Fresh installs are reproducible; existing machines may run newer Tier B versions than were
@@ -203,8 +203,8 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   Mason installs every pinned tool without running `tar` or 7-Zip: its zip files are unpacked by Windows PowerShell. The
   command that Mason uses for `.tar.gz` files also works with bsdtar 3.8.9. nvim-treesitter unpacks all four parsers with
   bsdtar. The release compatibility check passes when Mason cannot find 7-Zip.
-- **Consequences:** Changes the dependency list in ADR-007. #147 removes 7-Zip from the requirements, the release
-  manifest, and the code. A later release that pins a tool in another archive format, such as `.tar.xz`, must check this
+- **Consequences:** Changes the dependency list in ADR-007. 7-Zip is not in the requirements, the release manifest, or
+  the code, and a test fails if it is added to the manifest again. A later release that pins a tool in another archive format, such as `.tar.xz`, must check this
   again. A 7-Zip that is already on a user's machine is left alone.
 
 ## ADR-016: Backup location

@@ -637,7 +637,7 @@ Describe 'Test-ReleaseManifest' {
             '| Component | WinGet ID | Minimum | Tested | Minimum comes from |'                   # 15
             '|---|---|---|---|---|'                                                              # 16
             '| Git | `Git.Git` | 2.19.0 | 2.56.1 | lazy.nvim |'                                   # 17
-            '| 7-Zip | `7zip.7zip` | None (any version) | 26.06 | mason.nvim |'                  # 18
+            '| Extra | `Any.Extra` | None (any version) | 26.06 | lazy.nvim |'                   # 18
             ''                                                                                   # 19
             '## Built into Windows 11'                                                           # 20
             ''                                                                                   # 21
@@ -653,7 +653,7 @@ Describe 'Test-ReleaseManifest' {
             "    TreeSitterCli  = @{ WinGetId = 'tree-sitter.tree-sitter-cli'; Version = '0.27.2' }"               # 4
             '    Dependencies   = @('                                                                              # 5
             "        @{ Name = 'Git'; WinGetId = 'Git.Git'; Command = 'git'; MinimumVersion = '2.19.0'; TestedVersion = '2.56.1' }"  # 6
-            "        @{ Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = `$null; TestedVersion = '26.06' }"  # 7
+            "        @{ Name = 'Extra'; WinGetId = 'Any.Extra'; Command = 'extra'; MinimumVersion = `$null; TestedVersion = '26.06' }"  # 7
             '    )'                                                                                                # 8
             '}'                                                                                                    # 9
         )
@@ -689,7 +689,7 @@ Describe 'Test-ReleaseManifest' {
         @{ Field = 'Neovim version'; Line = 9; Find = "Version = '0.12.6'"; Replace = "Version = '0.12.5'" }
         @{ Field = 'Git minimum'; Line = 17; Find = "MinimumVersion = '2.19.0'"; Replace = "MinimumVersion = '2.20.0'" }
         @{ Field = 'Git tested version'; Line = 17; Find = "TestedVersion = '2.56.1'"; Replace = "TestedVersion = '2.56.0'" }
-        @{ Field = '7-Zip minimum'; Line = 18; Find = 'MinimumVersion = $null'; Replace = "MinimumVersion = '1.0'" }
+        @{ Field = 'missing minimum'; Line = 18; Find = 'MinimumVersion = $null'; Replace = "MinimumVersion = '1.0'" }
     ) {
         $manifest = $script:ManifestLines | ForEach-Object { $_.Replace($Find, $Replace) }
         Write-ReleaseFixture -Root $root -Compatibility $script:CompatibilityLines -Manifest $manifest
@@ -714,7 +714,7 @@ Describe 'Test-ReleaseManifest' {
     }
 
     It 'fails when the manifest has a package COMPATIBILITY.md lacks' {
-        $compatibility = $script:CompatibilityLines | Where-Object { $_ -notmatch '7zip.7zip' }
+        $compatibility = $script:CompatibilityLines | Where-Object { $_ -notmatch 'Any.Extra' }
         Write-ReleaseFixture -Root $root -Compatibility $compatibility -Manifest $script:ManifestLines
 
         $findings = @(Test-ReleaseManifest -Root $root)
@@ -722,7 +722,7 @@ Describe 'Test-ReleaseManifest' {
         $findings.Count | Should -Be 1
         $findings[0].Path | Should -Be 'src\ReleaseManifest.psd1'
         $findings[0].Line | Should -Be 7
-        $findings[0].Message | Should -BeLike '*7zip.7zip*'
+        $findings[0].Message | Should -BeLike '*Any.Extra*'
     }
 
     It 'fails when a package is in a different tier' {

@@ -118,7 +118,6 @@ end
 if result.enabled.yamlls then
   result.yaml = vim.lsp.config.yamlls.settings.yaml
 end
-result.seven_zip = vim.fn.exepath('7z')
 result.path = vim.env.PATH
 result.pinned_registry = require('config.pins').mason_registry
 -- Work that setup scheduled, such as a registry refresh, runs before the errors are read.
@@ -128,7 +127,7 @@ io.stdout:write(vim.json.encode(result))
 '@)
         $probeArguments = "+luafile $probeScript", '+qa!'
 
-        # A stand-in for the 7-Zip installer's folder, which it does not add to PATH. PATH loses any real 7-Zip.
+        # A stand-in for an installed 7-Zip, which the configuration must not use (ADR-015). PATH loses any real 7-Zip.
         # Windows sets ProgramFiles again for every new process, so Neovim gets the stand-in before the configuration runs.
         $programFiles = Join-Path $sandbox.Root 'ProgramFiles'
         $sevenZipFolder = Join-Path $programFiles '7-Zip'
@@ -142,7 +141,7 @@ io.stdout:write(vim.json.encode(result))
         $withoutPlugins = ConvertFrom-Json -InputObject ($withoutPluginsRun.Output -join "`n")
         'nvim-lspconfig', 'mason.nvim', 'mason-lspconfig.nvim' | ForEach-Object { Install-LockedPlugin -Name $_ }
 
-        # 2. The plugins without Mason tools or 7-Zip.
+        # 2. The plugins without Mason tools.
         $masonPath = Join-Path $dataPath 'mason'
         $withoutToolsRun = Invoke-SandboxNeovim -ArgumentList $probeArguments
         $withoutTools = ConvertFrom-Json -InputObject ($withoutToolsRun.Output -join "`n")
@@ -255,14 +254,9 @@ io.stdout:write(vim.json.encode({ success = success == true, missing = missing }
         }
     }
 
-    Context '7-Zip (COMPATIBILITY.md, known issue 1)' {
-        It 'is found in its install folder, added at the end of PATH inside Neovim' {
-            $withTools.seven_zip.Replace('/', '\') | Should -Be (Join-Path $sevenZipFolder '7z.exe')
-            $withTools.path.Split(';')[-1].Replace('/', '\') | Should -Be $sevenZipFolder
-        }
-
-        It 'changes nothing in PATH when it is not installed' {
-            $withoutTools.path | Should -Not -BeLike '*7-Zip*'
+    Context '7-Zip (ADR-015)' {
+        It 'is not added to PATH when it is installed' {
+            $withTools.path | Should -Not -BeLike '*7-Zip*'
         }
     }
 }

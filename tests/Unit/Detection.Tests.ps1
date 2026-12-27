@@ -100,9 +100,7 @@ Describe 'Get-ExecutableVersion' {
 
     It 'runs <Command> with "<Arguments>" and reads <Expected> from "<Line>"' -ForEach @(
         @{ Command = 'zig'; Arguments = 'version'; Line = '0.17.1'; Expected = '0.17.1' }
-        @{ Command = '7z'; Arguments = ''; Line = '7-Zip 26.06 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-06-01'; Expected = '26.6' }
     ) {
-        # Not installed on the reference test device, so these lines follow each program's documented format.
         $script:output = [pscustomobject] @{ Output = [string[]] @('', $Line); ErrorOutput = [string[]] @(); ExitCode = 0 }
 
         $version = InModuleScope NeovimBootstrap -Parameters @{ Command = $Command } {
@@ -264,9 +262,9 @@ Describe 'Get-DependencyStatus' {
 
     It 'returns Ok for any version when there is no minimum' {
         $script:foundVersion = [version] '1.0'
-        $sevenZip = @{ Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = $null; TestedVersion = '26.06' }
+        $extra = @{ Name = 'Extra'; WinGetId = 'Any.Extra'; Command = 'extra'; MinimumVersion = $null; TestedVersion = '26.06' }
 
-        $status = InModuleScope NeovimBootstrap -Parameters @{ Item = $sevenZip } {
+        $status = InModuleScope NeovimBootstrap -Parameters @{ Item = $extra } {
             param($Item) Get-DependencyStatus -Dependency $Item
         }
 
@@ -398,46 +396,6 @@ Describe 'Get-InstalledNeovimVersion when WinGet lists Neovim but nvim.exe is no
         $output = @(Get-NeovimVersionWithLog)
 
         Get-MessageText $output | Should -Not -BeLike '*Rebuilt*'
-    }
-}
-
-Describe 'Get-DependencyStatus for 7-Zip, which is not on PATH' {
-    BeforeEach {
-        $originalPath = $env:PATH
-        $originalProgramFiles = $env:ProgramFiles
-        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
-        $env:ProgramFiles = Join-Path $sandbox.Root 'Program Files'
-        $env:PATH = ''
-        Mock -ModuleName NeovimBootstrap Get-ExecutableVersion { [version] '26.6' }
-        $sevenZip = @{ Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = $null; TestedVersion = '26.06' }
-    }
-
-    AfterEach {
-        $env:PATH = $originalPath
-        $env:ProgramFiles = $originalProgramFiles
-        Exit-TestSandbox -Sandbox $sandbox
-    }
-
-    It 'finds 7z.exe in its install folder under Program Files' {
-        $folder = Join-Path $env:ProgramFiles '7-Zip'
-        New-Item -ItemType Directory -Path $folder | Out-Null
-        New-Item -ItemType File -Path (Join-Path $folder '7z.exe') | Out-Null
-
-        $status = InModuleScope NeovimBootstrap -Parameters @{ Item = $sevenZip } {
-            param($Item) Get-DependencyStatus -Dependency $Item
-        }
-
-        $status.Status | Should -Be 'Ok'
-        $status.Path | Should -Be (Join-Path $folder '7z.exe')
-    }
-
-    It 'returns Missing when 7-Zip is in neither place' {
-        $status = InModuleScope NeovimBootstrap -Parameters @{ Item = $sevenZip } {
-            param($Item) Get-DependencyStatus -Dependency $Item
-        }
-
-        $status.Status | Should -Be 'Missing'
-        Should -Invoke -ModuleName NeovimBootstrap Get-ExecutableVersion -Times 0 -Exactly
     }
 }
 

@@ -407,14 +407,7 @@ function Get-UnofferedPackage {
 
 # Arguments that make each Tier B program print its version. Programs not listed use --version.
 $script:VersionArguments = @{
-    zig  = @('version')
-    '7z' = @()
-}
-
-# Install folders checked when a program is not on PATH. The 7-Zip installer does not add itself to PATH
-# (COMPATIBILITY.md, known issue 1).
-$script:KnownInstallFolder = @{
-    '7z' = { Join-Path $env:ProgramFiles '7-Zip' }
+    zig = @('version')
 }
 
 function Find-Executable {
@@ -649,8 +642,7 @@ function Get-DependencyStatus {
         Returns whether a Tier B dependency is Missing, Ok, or BelowMinimum, with the version found (FR-21, FR-22).
 
     .DESCRIPTION
-        Looks on PATH (Store alias stubs ignored), then in the program's known install folder, if it has one.
-        Changes nothing.
+        Looks on PATH (Store alias stubs ignored). Changes nothing.
 
     .PARAMETER Dependency
         One entry of the release manifest's Dependencies.
@@ -663,12 +655,6 @@ function Get-DependencyStatus {
 
     $command = $Dependency.Command
     $path = Find-Executable -Name $command
-    if (-not $path -and $script:KnownInstallFolder.ContainsKey($command)) {
-        $candidate = Join-Path (& $script:KnownInstallFolder[$command]) "$command.exe"
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            $path = $candidate
-        }
-    }
 
     $minimum = $null
     if ($Dependency.MinimumVersion) {

@@ -53,7 +53,8 @@ different drive, configuration approval, Neovim running).
   `%LOCALAPPDATA%\Microsoft\WindowsApps` (known issue 2).
 - `Get-InstalledNeovimVersion`: from `nvim --version`, cross-checked against `winget list`.
 - `Get-DependencyStatus`: for each Tier B dependency returns Missing, Ok, or BelowMinimum with the found version.
-  7-Zip is detected even though it is not on PATH (known issue 1 is solved in Phase 05; detection is here).
+  7-Zip is detected even though it is not on PATH (known issue 1 is solved in Phase 05; detection is here). ADR-015 later
+  removed 7-Zip, and with it this detection.
 
 ### Steps 1–3 — Installation
 - Step 1, `Install-Dependency` (FR-21): Missing → install the tested version; Ok → no change. BelowMinimum never
@@ -73,7 +74,7 @@ different drive, configuration approval, Neovim running).
 ## Out of Scope
 - Steps 4–8: paths, backup, deployment, plugins, verification (Phases 04–05).
 - Rollback, including reinstalling the previous Neovim (Phase 06). This phase only records `previousNeovimVersion`.
-- Making 7-Zip visible to Mason (Phase 05).
+- Making 7-Zip visible to Mason (Phase 05; ADR-015 later removed 7-Zip).
 - The Microsoft.WinGet.Client PowerShell module or any other new tool (requires approval).
 
 ## Test Requirements

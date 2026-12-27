@@ -104,12 +104,12 @@ Describe 'Install-Dependency' {
     }
 
     It 'accepts a version that differs only in how it is written' {
-        $sevenZip = @{ Name = '7-Zip'; WinGetId = '7zip.7zip'; Command = '7z'; MinimumVersion = $null; TestedVersion = '26.06' }
+        $extra = @{ Name = 'Extra'; WinGetId = 'Any.Extra'; Command = 'extra'; MinimumVersion = $null; TestedVersion = '26.06' }
         Mock -ModuleName NeovimBootstrap Get-DependencyStatus {
-            [pscustomobject] @{ Name = '7-Zip'; Status = $script:status; FoundVersion = [version] '26.6.0' }
+            [pscustomobject] @{ Name = 'Extra'; Status = $script:status; FoundVersion = [version] '26.6.0' }
         }
 
-        $result = InModuleScope NeovimBootstrap -Parameters @{ Item = $sevenZip } {
+        $result = InModuleScope NeovimBootstrap -Parameters @{ Item = $extra } {
             param($Item) Install-Dependency -Dependency $Item
         }
 

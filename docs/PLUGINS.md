@@ -98,7 +98,7 @@ Minimum Neovim versions each plugin documents at its pinned version. All are sat
 | nvim-treesitter (`main`) | Neovim ≥ 0.12.0, tree-sitter-cli ≥ 0.26.1, C compiler, `tar`, `curl` |
 | nvim-lspconfig | Neovim ≥ 0.11.3 |
 | mason-lspconfig.nvim | Neovim ≥ 0.11.0, mason.nvim ≥ 2.0.0 |
-| mason.nvim | Neovim ≥ 0.10.0; on Windows: PowerShell, Git, GNU tar, and 7-Zip (or another supported archiver) |
+| mason.nvim | Neovim ≥ 0.10.0; on Windows: PowerShell, Git, GNU tar, and 7-Zip (or another supported archiver). The pinned tools need neither GNU tar nor 7-Zip (ADR-015) |
 | blink.cmp | Neovim ≥ 0.10; `curl` and `git` for prebuilt binaries |
 | conform.nvim | Neovim ≥ 0.10 |
 | gitsigns.nvim | Neovim ≥ 0.9.0 |
