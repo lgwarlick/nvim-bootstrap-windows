@@ -92,13 +92,12 @@ The device the first release is verified on (ADR-012). Recorded so results can b
 |---|---|
 | OS (2026-12-27) | Windows 11 Pro 10.0.26300, x64 |
 | Windows PowerShell | 5.1.26100 |
-| Installed (2026-12-27) | Neovim 0.12.6 (machine scope), Git 2.56.1, Node.js 26.13.1, Python 3.14.10, Terraform 1.16.6, Zig 0.17.1, tree-sitter-cli 0.27.2 |
+| Installed (2026-12-27) | Neovim 0.12.6 (machine scope), Git 2.56.1, Node.js 26.13.1, Python 3.14.10, Terraform 1.17.2 (machine scope), Zig 0.17.1, tree-sitter-cli 0.27.2 |
 | Not installed (2026-12-27) | PowerShell 7 |
 | Also present | 7-Zip 26.06 (not needed, ADR-015); Visual Studio Build Tools 2026 (MSVC; see known issue 6) |
 
 This is the main device that runs the bootstrapper, so it is kept at the tested versions in the tables above. When a
-release changes a tested version, update the device; do not work around an older version on it. Terraform is still to be
-updated to 1.17.2. The "present and acceptable, leave unchanged" path (FR-21) is covered by the unit tests.
+release changes a tested version, update the device; do not work around an older version on it. The "present and acceptable, leave unchanged" path (FR-21) is covered by the unit tests.
 
 ## Windows PowerShell 5.1 coding constraints
 
