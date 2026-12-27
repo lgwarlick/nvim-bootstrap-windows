@@ -40,4 +40,5 @@ A major release also links to its section in [docs/UPGRADING.md](docs/UPGRADING.
 
 - Initial pin set selected: 13 plugins, Mason registry `2026-11-23-caring-song`, and 6 Mason tools (2026-11-23);
   Neovim 0.12.6, tree-sitter-cli 0.27.2, and shared dependency versions (2026-11-25). Details in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and
-  [docs/PLUGINS.md](docs/PLUGINS.md). Not yet proven by the release compatibility check (Phase 05).
+  [docs/PLUGINS.md](docs/PLUGINS.md). Proven by the release compatibility check on the reference test device
+  on 2026-12-27 (Phase 05).
