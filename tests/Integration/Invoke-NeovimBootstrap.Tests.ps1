@@ -229,6 +229,8 @@ Describe 'Invoke-NeovimBootstrap over an existing configuration and plugin data'
         Write-Information -MessageData "manifest.json:`n$manifestText`nVerified: $($verification.Verified)" -InformationAction Continue
 
         $manifest.status | Should -Be 'verified'
+        # The run finished, so the next run does not recover from it (FR-63).
+        $manifest.runCompleted | Should -Not -BeNullOrEmpty
         $verification.Verified | Should -BeTrue
         foreach ($item in $script:computedPaths.BackupItems) {
             Get-TreeSnapshot -Path (Join-Path $backup $item.BackupPath) | Should -Be $before[$item.Name]
@@ -293,5 +295,50 @@ Describe 'Invoke-NeovimBootstrap when the backup cannot be verified' {
 
     It 'removes the empty backup folder (ADR-028)' {
         @(Get-BackupFolder).Count | Should -Be 0
+    }
+}
+
+Describe 'Invoke-NeovimBootstrap when the plugin install fails after the backup' {
+    BeforeAll {
+        $state = Enter-FakeMachine
+        Initialize-FakeMachine
+        Add-UserSetup
+        $before = @{}
+        foreach ($item in $script:computedPaths.BackupItems) { $before[$item.Name] = Get-TreeSnapshot -Path $item.Path }
+        Mock -ModuleName NeovimBootstrap Invoke-PluginRestore {
+            $plugin = Join-Path $DataPath 'lazy\partial\init.lua'
+            New-Item -ItemType Directory -Path (Split-Path -Parent $plugin) -Force | Out-Null
+            [System.IO.File]::WriteAllText($plugin, 'partial')
+            throw 'Lazy! restore failed.'
+        }
+
+        $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Confirm:$false -Force }
+        $backup = @(Get-BackupFolder)[0].FullName
+    }
+
+    AfterAll {
+        Exit-FakeMachine -State $state
+    }
+
+    It 'exits 1 with the previous configuration and plugin data back in place (FR-60)' {
+        $result.ExitCode | Should -Be 1
+        $result.Message | Should -BeLike '*Lazy! restore failed*Rolled back*'
+        foreach ($item in $script:computedPaths.BackupItems) {
+            Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+        }
+    }
+
+    It 'keeps the backup and the files of the failed run (FR-62, NFR-04)' {
+        foreach ($item in $script:computedPaths.BackupItems) {
+            Get-TreeSnapshot -Path (Join-Path $backup $item.BackupPath) | Should -Be $before[$item.Name]
+        }
+        @(Get-ChildItem -LiteralPath (Join-Path $backup 'failed') -Recurse -Filter 'init.lua' |
+                Where-Object { $_.FullName -like '*\lazy\partial\init.lua' }).Count | Should -Be 1
+    }
+
+    It 'records the restore and the end of the run in the manifest (FR-63)' {
+        $manifest = [System.IO.File]::ReadAllText((Join-Path $backup 'manifest.json')) | ConvertFrom-Json
+        $manifest.status | Should -Be 'restored'
+        [datetimeoffset]::Parse($manifest.runCompleted) | Should -BeGreaterThan ([datetimeoffset]::Parse($manifest.createdAt))
     }
 }

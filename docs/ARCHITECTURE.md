@@ -69,7 +69,7 @@ and the one-responsibility-per-function rule.
 | Deployment | `Test-ConfigurationCurrent`, `Get-FileHashList`, `Install-NeovimConfiguration` | Yes |
 | Plugins and tools | `Invoke-PluginRestore`, `Install-MasonTools`, `Install-TreeSitterParsers` | Yes |
 | Verification | `Test-NeovimSetup` | No |
-| Rollback | `Restore-ConfigurationBackup`, `Restore-NeovimVersion` | Yes |
+| Rollback | `Invoke-BootstrapRollback`, `Restore-ConfigurationBackup`, `Restore-NeovimVersion` | Yes |
 | Orchestration | `Invoke-NeovimBootstrap` | Yes (via the functions above) |
 
 ## Execution flow

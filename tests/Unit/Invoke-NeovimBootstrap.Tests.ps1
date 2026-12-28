@@ -520,6 +520,12 @@ Describe 'Invoke-NeovimBootstrap' {
                 $status = 'Deployed'
                 [pscustomobject] @{ Path = $ConfigPath; Status = $status; Files = 3 }
             }
+            # Rollback and the end of a run are covered in the context "rollback".
+            Mock -ModuleName NeovimBootstrap Restore-ConfigurationBackup {
+                $script:calls.Add('restore')
+                [pscustomobject] @{ Path = $Path; Status = 'Restored'; Items = @('config'); FailedPath = "$Path\failed\now" }
+            }
+            Mock -ModuleName NeovimBootstrap Write-BackupRunCompleted { $script:calls.Add('completed') }
             $configPath = $script:neovimPaths.Config
 
             function Add-UserConfiguration {
@@ -686,6 +692,13 @@ Describe 'Invoke-NeovimBootstrap' {
                 $status = if ($WhatIfPreference) { 'WouldDeploy' } else { 'Deployed' }
                 [pscustomobject] @{ Path = $ConfigPath; Status = $status; Files = 3 }
             }
+
+            # Rollback and the end of a run are covered in the context "rollback".
+            Mock -ModuleName NeovimBootstrap Restore-ConfigurationBackup {
+                $script:calls.Add('restore')
+                [pscustomobject] @{ Path = $Path; Status = 'Restored'; Items = @('config'); FailedPath = "$Path\failed\now" }
+            }
+            Mock -ModuleName NeovimBootstrap Write-BackupRunCompleted { $script:calls.Add('completed') }
 
             function Use-InstalledResult {
                 param([string] $Restored = 'Restored', [string] $Installed = 'Installed')
@@ -855,7 +868,8 @@ Describe 'Invoke-NeovimBootstrap' {
 
             $result.ExitCode | Should -Be 1
             $result.Message | Should -BeLike "*Failed in step $Step*sample failure*$($script:backupPath)*"
-            $script:calls | Should -Be $Calls
+            # Then rollback: Neovim closed, the backup restored, the run recorded as finished.
+            $script:calls | Should -Be ($Calls + @('recheck', 'restore', 'completed'))
         }
 
         It 'logs each change once, when it is made, also when a later step fails (FR-80, #140)' {
@@ -915,6 +929,264 @@ Describe 'Invoke-NeovimBootstrap' {
             $result.ExitCode | Should -Be 1
             $result.Message | Should -BeLike '*step 8*first problem*second problem*'
             [System.IO.File]::ReadAllText($result.LogPath) | Should -BeLike '*ERROR*first problem*'
+        }
+    }
+
+    Context 'rollback (Phase 06)' {
+        # ARCHITECTURE.md, "On failure"; ROLLBACK.md, "How restore works" (FR-60, FR-61, NFR-09; ADR-025, ADR-028).
+        BeforeEach {
+            # The user has a configuration and Neovim 0.11.5; the run upgrades Neovim, backs up, and deploys.
+            New-Item -ItemType Directory -Path $script:neovimPaths.Config -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $script:neovimPaths.Config 'mine.lua'), "-- mine`n")
+            $script:neovim = [version] '0.11.5'
+            $script:backupPath = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups\run'
+            # The recheck in step 5 passes; $script:closed is the answer to the check before rollback.
+            $script:closed = $true
+            $script:waits = 0
+
+            Mock -ModuleName NeovimBootstrap Install-Dependency {
+                [pscustomobject] @{ Name = $Dependency.Name; Version = $null; Action = 'Unchanged' }
+            }
+            Mock -ModuleName NeovimBootstrap Install-Neovim {
+                $script:neovim = [version] $Version
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Action = 'Installed' }
+            }
+            Mock -ModuleName NeovimBootstrap Install-TreeSitterCli {
+                [pscustomobject] @{ Name = 'tree-sitter-cli'; Version = [version] $Version; Action = 'Unchanged' }
+            }
+            Mock -ModuleName NeovimBootstrap Wait-NeovimClosed {
+                $script:calls.Add('closed?')
+                $script:waits++
+                if ($script:waits -gt 1 -and -not $script:closed) { throw 'Neovim is running.' }
+            }
+            Mock -ModuleName NeovimBootstrap New-ConfigurationBackup {
+                [pscustomobject] @{ Path = $script:backupPath; Status = 'verified'; Items = @('config') }
+            }
+            Mock -ModuleName NeovimBootstrap Install-NeovimConfiguration {
+                [pscustomobject] @{ Path = $ConfigPath; Status = 'Deployed'; Files = 3 }
+            }
+            Mock -ModuleName NeovimBootstrap Restore-ConfigurationBackup {
+                $script:calls.Add('restore configuration')
+                [pscustomobject] @{ Path = $Path; Status = 'Restored'; Items = @('config'); FailedPath = "$Path\failed\now" }
+            }
+            Mock -ModuleName NeovimBootstrap Restore-NeovimVersion {
+                $script:calls.Add('restore Neovim')
+                [pscustomobject] @{ Version = [version] $PreviousVersion; Uninstalled = $false; Action = 'Restored' }
+            }
+            Mock -ModuleName NeovimBootstrap Write-BackupRunCompleted { $script:calls.Add('completed') }
+
+            function Invoke-Run {
+                InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+            }
+        }
+
+        It 'records in the backup that a successful run finished, and rolls nothing back (FR-63)' {
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 0
+            $script:calls | Should -Be 'closed?', 'plugins', 'mason', 'parsers', 'verify', 'completed'
+            Should -Invoke -ModuleName NeovimBootstrap Write-BackupRunCompleted -Times 1 -Exactly -ParameterFilter {
+                $Path -eq $script:backupPath
+            }
+        }
+
+        It 'restores the configuration, then Neovim, and exits 1 when <Function> fails' -ForEach @(
+            @{ Function = 'Install-NeovimConfiguration' }
+            @{ Function = 'Invoke-PluginRestore' }
+            @{ Function = 'Install-MasonTools' }
+            @{ Function = 'Install-TreeSitterParsers' }
+            @{ Function = 'Test-NeovimSetup' }
+        ) {
+            Mock -ModuleName NeovimBootstrap $Function { throw 'sample failure' }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 1
+            @($script:calls | Select-Object -Last 4) | Should -Be 'closed?', 'restore configuration', 'restore Neovim', 'completed'
+            Should -Invoke -ModuleName NeovimBootstrap Restore-ConfigurationBackup -Times 1 -Exactly -ParameterFilter {
+                $Path -eq $script:backupPath
+            }
+            Should -Invoke -ModuleName NeovimBootstrap Restore-NeovimVersion -Times 1 -Exactly -ParameterFilter {
+                $WinGetId -eq 'Neovim.Neovim' -and $PreviousVersion -eq '0.11.5'
+            }
+            $result.Message | Should -BeLike "*sample failure*Rolled back*$($script:backupPath)*"
+            $result.Message | Should -Not -BeLike '*Manual recovery*'
+        }
+
+        It 'writes each rollback action to the log (FR-80)' {
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+
+            $log = [System.IO.File]::ReadAllText((Invoke-Run).LogPath)
+
+            $log | Should -BeLike "*Failed in step 7*Rolled back: configuration*failed\now*Rolled back: Neovim 0.11.5*"
+        }
+
+        It 'does not restore Neovim when the run did not change it' {
+            Mock -ModuleName NeovimBootstrap Install-Neovim {
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Action = 'Unchanged' }
+            }
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+
+            (Invoke-Run).ExitCode | Should -Be 1
+
+            $script:calls | Should -Contain 'restore configuration'
+            $script:calls | Should -Not -Contain 'restore Neovim'
+        }
+
+        It 'leaves Neovim in place, and says so, when none was installed before the run (ADR-028)' {
+            $script:neovim = $null
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 1
+            $script:calls | Should -Not -Contain 'restore Neovim'
+            $result.Message | Should -BeLike '*Neovim*left in place*'
+        }
+
+        It 'restores only Neovim when step 3 fails, and names tree-sitter-cli only if it was installed' {
+            Mock -ModuleName NeovimBootstrap Install-TreeSitterCli { throw 'sample failure' }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 1
+            $script:calls | Should -Be 'closed?', 'restore Neovim'
+            $result.Message | Should -Not -BeLike '*tree-sitter-cli*kept*'
+        }
+
+        It 'says that a tree-sitter-cli installed in this run was kept' {
+            Mock -ModuleName NeovimBootstrap Install-TreeSitterCli {
+                [pscustomobject] @{ Name = 'tree-sitter-cli'; Version = [version] $Version; Action = 'Installed' }
+            }
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+
+            (Invoke-Run).Message | Should -BeLike '*tree-sitter-cli 0.27.2*kept*'
+        }
+
+        It 'when step 2 fails and Neovim <State>, exits 1 and <Outcome>' -ForEach @(
+            @{ State = 'did not change'; After = '0.11.5'; Outcome = 'restores nothing'; Expected = @() }
+            @{ State = 'changed'; After = '0.12.6'; Outcome = 'restores Neovim'; Expected = @('closed?', 'restore Neovim') }
+            @{ State = 'is gone'; After = $null; Outcome = 'restores Neovim'; Expected = @('closed?', 'restore Neovim') }
+        ) {
+            $script:after = if ($After) { [version] $After }
+            Mock -ModuleName NeovimBootstrap Install-Neovim { $script:neovim = $script:after; throw 'sample failure' }
+
+            (Invoke-Run).ExitCode | Should -Be 1
+
+            @($script:calls) | Should -Be $Expected
+        }
+
+        It 'exits 2 and touches nothing when Neovim is open before rollback (ADR-025)' {
+            $script:closed = $false
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 2
+            $script:calls | Should -Not -Contain 'restore configuration'
+            $script:calls | Should -Not -Contain 'restore Neovim'
+            $script:calls | Should -Not -Contain 'completed'
+            $result.Message | Should -BeLike "*Rollback failed*Neovim is running*$($script:backupPath)*Manual recovery*"
+            $result.Message | Should -BeLike "*Log: $($result.LogPath)*"
+            Should -Invoke -ModuleName NeovimBootstrap Wait-NeovimClosed -Times 2 -Exactly -ParameterFilter { $Force }
+        }
+
+        It 'when Neovim is still open at the step 5 recheck, exits <Code> if Neovim <State> (ADR-025)' -ForEach @(
+            @{ State = 'was not changed'; Action = 'Unchanged'; Code = 1; Waits = 1 }
+            @{ State = 'was changed'; Action = 'Installed'; Code = 2; Waits = 2 }
+        ) {
+            $script:action = $Action
+            Mock -ModuleName NeovimBootstrap Install-Neovim {
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Action = $script:action }
+            }
+            Mock -ModuleName NeovimBootstrap Wait-NeovimClosed { $script:waits++; throw 'Neovim is running.' }
+
+            (Invoke-Run).ExitCode | Should -Be $Code
+
+            $script:waits | Should -Be $Waits
+            $script:calls | Should -BeNullOrEmpty
+        }
+
+        It 'exits 2, keeps Neovim, and prints the paths when restoring the configuration fails' {
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+            Mock -ModuleName NeovimBootstrap Restore-ConfigurationBackup { throw 'Restore failed: the file is locked.' }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 2
+            $script:calls | Should -Not -Contain 'restore Neovim'
+            $script:calls | Should -Not -Contain 'completed'
+            $result.Message | Should -BeLike "*sample failure*Rollback failed*file is locked*$($script:backupPath)*Manual recovery*"
+        }
+
+        It 'exits 2 and does not record the run as finished when restoring Neovim fails (FR-63)' {
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+            Mock -ModuleName NeovimBootstrap Restore-NeovimVersion { throw 'WinGet no longer offers it.' }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 2
+            $script:calls | Should -Contain 'restore configuration'
+            $script:calls | Should -Not -Contain 'completed'
+            $result.Message | Should -BeLike '*Rolled back: configuration*Rollback failed*no longer offers*'
+        }
+
+        It 'after a failed backup whose items were moved back <Outcome>, exits <Code>' -ForEach @(
+            @{ Outcome = 'completely, restores Neovim'; MoveBackFailed = $false; Code = 1; Expected = @('closed?', 'closed?', 'restore Neovim') }
+            @{ Outcome = 'only partly, restores nothing more'; MoveBackFailed = $true; Code = 2; Expected = @('closed?') }
+        ) {
+            $script:moveBackFailed = $MoveBackFailed
+            Mock -ModuleName NeovimBootstrap New-ConfigurationBackup {
+                $exception = New-Object System.InvalidOperationException 'Backup failed.'
+                $exception.Data['MoveBackFailed'] = $script:moveBackFailed
+                $exception.Data['BackupPath'] = $script:backupPath
+                throw $exception
+            }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be $Code
+            @($script:calls) | Should -Be $Expected
+            if ($MoveBackFailed) { $result.Message | Should -BeLike '*Neovim*0.11.5*not restored*' }
+        }
+
+        It 'records a run as finished when its failed backup left a folder behind (FR-63)' {
+            New-Item -ItemType Directory -Path $script:backupPath | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $script:backupPath 'manifest.json'), '{}')
+            Mock -ModuleName NeovimBootstrap New-ConfigurationBackup {
+                $exception = New-Object System.InvalidOperationException 'Backup failed.'
+                $exception.Data['MoveBackFailed'] = $false
+                $exception.Data['BackupPath'] = $script:backupPath
+                throw $exception
+            }
+
+            (Invoke-Run).ExitCode | Should -Be 1
+
+            $script:calls | Should -Contain 'completed'
+            $script:calls | Should -Not -Contain 'restore configuration'
+        }
+
+        It 'still rolls back when the log cannot be written' {
+            Mock -ModuleName NeovimBootstrap Install-MasonTools {
+                Mock -ModuleName NeovimBootstrap Write-BootstrapLog { throw 'The disk is full.' }
+                throw 'sample failure'
+            }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force -WarningAction SilentlyContinue }
+
+            $result.ExitCode | Should -Be 1
+            $script:calls | Should -Contain 'restore configuration'
+        }
+
+        It 'says that files were left in place when a run without a backup fails' {
+            [System.IO.Directory]::Move($script:neovimPaths.Config, "$($script:neovimPaths.Config)-aside")
+            Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
+
+            $result = Invoke-Run
+
+            $result.ExitCode | Should -Be 1
+            $script:calls | Should -Not -Contain 'restore configuration'
+            $result.Message | Should -BeLike '*no backup*left in place*'
         }
     }
 
