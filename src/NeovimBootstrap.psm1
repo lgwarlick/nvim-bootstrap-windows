@@ -20,6 +20,17 @@ $script:WinGetBenignExitCode = @{
     install = @{
         -1978335135 = 'Package already installed (0x8A150061)'
     }
+    uninstall = @{}
+}
+
+# Failures of winget install that mean the version that is already installed is in the way, not that the package could
+# not be fetched (Restore-NeovimVersion). WinGet downloads and checks the installer before it runs it.
+$script:WinGetRefusedExitCode = @{
+    -1978335226 = 'The installer ran and failed (0x8A150006)'
+    -1978335189 = 'No applicable update (0x8A15002B)'
+    -1978334963 = 'Another version is already installed (0x8A15010D)'
+    -1978334962 = 'A higher version is already installed (0x8A15010E)'
+    -1978334956 = 'The installer does not support upgrading (0x8A150114)'
 }
 
 function ConvertTo-CommandLineArgument {
@@ -131,10 +142,11 @@ function Invoke-WinGet {
         Always passes --exact, --disable-interactivity, and --accept-source-agreements; install also passes
         --accept-package-agreements, --silent, and --scope machine (ADR-031). An exit code other than 0 is a
         terminating error unless it is a benign code for that command (such as "already installed"); a benign code is
-        returned for the caller to act on. Only install changes the system, so only install is skipped by -WhatIf.
+        returned for the caller to act on; the exception for any other code has it in Data['ExitCode']. Only install and
+        uninstall change the system, so only they are skipped by -WhatIf.
 
     .PARAMETER Command
-        The WinGet command: list, show, or install.
+        The WinGet command: list, show, install, or uninstall. Only Restore-NeovimVersion uninstalls (ADR-028).
 
     .PARAMETER Id
         The exact WinGet package ID.
@@ -146,7 +158,7 @@ function Invoke-WinGet {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('list', 'show', 'install')]
+        [ValidateSet('list', 'show', 'install', 'uninstall')]
         [string] $Command,
 
         [Parameter(Mandatory)]
@@ -156,7 +168,7 @@ function Invoke-WinGet {
     )
 
     $arguments = @($Command, '--id', $Id, '--exact')
-    if ($Command -ne 'list') {
+    if ($Command -in 'show', 'install') {
         if (-not $Version) {
             throw "Invoke-WinGet $Command needs a Version for $Id."
         }
@@ -169,11 +181,20 @@ function Invoke-WinGet {
             return
         }
     }
+    if ($Command -eq 'uninstall') {
+        $arguments += '--silent'
+        if (-not $PSCmdlet.ShouldProcess($Id, 'Uninstall with WinGet')) {
+            return
+        }
+    }
 
     $result = Invoke-ExternalProgram -FilePath 'winget.exe' -ArgumentList $arguments
     if ($result.ExitCode -ne 0 -and -not $script:WinGetBenignExitCode[$Command].ContainsKey($result.ExitCode)) {
         $lastLines = @($result.Output | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' / '
-        throw ("winget {0} {1} failed with exit code 0x{2:X8}. {3}" -f $Command, $Id, $result.ExitCode, $lastLines).Trim()
+        $message = ("winget {0} {1} failed with exit code 0x{2:X8}. {3}" -f $Command, $Id, $result.ExitCode, $lastLines).Trim()
+        $exception = New-Object System.InvalidOperationException $message
+        $exception.Data['ExitCode'] = $result.ExitCode
+        throw $exception
     }
 
     [pscustomobject] @{
@@ -2510,6 +2531,108 @@ function Install-Neovim {
         throw "Neovim was installed, but it reports $after instead of $pinned."
     }
     $result.Action = 'Installed'
+    return $result
+}
+
+function Restore-NeovimVersion {
+    <#
+    .SYNOPSIS
+        Reinstalls the Neovim version that was installed before a failed run (ROLLBACK.md, "How restore works", step 4;
+        FR-61).
+
+    .DESCRIPTION
+        Installs the previous version over the current one. If WinGet or the installer refuses because the current
+        Neovim is newer, uninstalls it and installs the previous version. This is the only place that uninstalls
+        Neovim (ADR-028). Nothing is uninstalled when WinGet no longer offers the previous version, when the install
+        fails for another reason (such as a failed download), or when the current Neovim is not the newer one.
+
+        The caller has made sure that Neovim is closed (FR-34, ADR-025).
+
+        Returns Name, WinGetId, Version (the previous version), ReplacedVersion (what was installed before this call),
+        Uninstalled ($true if Neovim had to be uninstalled first), and Action: Restored, Unchanged (the previous version
+        is already installed), LeftInPlace (no Neovim was installed before the run), or WouldRestore (-WhatIf).
+
+    .PARAMETER WinGetId
+        The Neovim package ID from the release manifest.
+
+    .PARAMETER PreviousVersion
+        The version found before the run (previousNeovimVersion), or empty if none was installed.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $WinGetId,
+        [Parameter(Mandatory)] [AllowNull()] [AllowEmptyString()] [string] $PreviousVersion
+    )
+
+    $result = [pscustomobject] @{
+        Name            = 'Neovim'
+        WinGetId        = $WinGetId
+        Version         = $null
+        ReplacedVersion = $null
+        Uninstalled     = $false
+        Action          = 'LeftInPlace'
+    }
+    if (-not $PreviousVersion) {
+        return $result
+    }
+
+    $previous = [version] $PreviousVersion
+    $target = ConvertTo-ComparableVersion $previous
+    $current = Get-InstalledNeovimVersion -WinGetId $WinGetId
+    $result.Version = $previous
+    $result.ReplacedVersion = $current
+    if ($current -and (ConvertTo-ComparableVersion $current) -eq $target) {
+        $result.Action = 'Unchanged'
+        return $result
+    }
+    if (@(Get-UnofferedPackage -Package @{ WinGetId = $WinGetId; Version = $PreviousVersion }).Count -gt 0) {
+        throw ("Cannot restore Neovim ${previous}: WinGet no longer offers $WinGetId $previous. Nothing was installed " +
+            'or uninstalled.')
+    }
+    $action = 'Install with WinGet; if it refuses to replace a newer version, uninstall that version first'
+    if (-not $PSCmdlet.ShouldProcess("Neovim $previous ($WinGetId)", $action)) {
+        $result.Action = 'WouldRestore'
+        return $result
+    }
+
+    try {
+        Invoke-WinGet -Command install -Id $WinGetId -Version $PreviousVersion -Confirm:$false | Out-Null
+    }
+    catch {
+        $refused = $script:WinGetRefusedExitCode.ContainsKey([int] $_.Exception.Data['ExitCode'])
+        if (-not $refused -or ($current -and (ConvertTo-ComparableVersion $current) -lt $target)) {
+            throw "Cannot restore Neovim ${previous}: $($_.Exception.Message) Nothing was uninstalled."
+        }
+        Write-Verbose "WinGet refused to install Neovim $previous over ${current}: $($_.Exception.Message)"
+    }
+    Update-SessionPath -Confirm:$false
+    $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
+
+    # Refused, or reported as already installed, with the newer version still there.
+    if (-not $after -or (ConvertTo-ComparableVersion $after) -gt $target) {
+        if ($after) {
+            Invoke-WinGet -Command uninstall -Id $WinGetId -Confirm:$false | Out-Null
+            $result.Uninstalled = $true
+        }
+        try {
+            Invoke-WinGet -Command install -Id $WinGetId -Version $PreviousVersion -Confirm:$false | Out-Null
+        }
+        catch {
+            throw ("Cannot restore Neovim ${previous}: $($_.Exception.Message) Neovim is now not installed. To install " +
+                "it: winget install --id $WinGetId --exact --version $PreviousVersion --scope machine")
+        }
+        Update-SessionPath -Confirm:$false
+        $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
+    }
+
+    if (-not $after) {
+        throw "Neovim $previous was installed by WinGet but was not found afterwards."
+    }
+    if ((ConvertTo-ComparableVersion $after) -ne $target) {
+        throw "Neovim was reinstalled, but it reports $after instead of $previous."
+    }
+    $result.Action = 'Restored'
     return $result
 }
 
