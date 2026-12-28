@@ -918,6 +918,22 @@ function Read-BackupManifest {
     return ([System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json)
 }
 
+function Write-BackupRunCompleted {
+    <#
+    .SYNOPSIS
+        Records in a backup's manifest that the run that made it finished: it succeeded, or its rollback completed.
+        A backup without this belongs to an interrupted run (FR-63; ROLLBACK.md, "manifest.json").
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $manifest = Read-BackupManifest -Path $Path
+    $manifest | Add-Member -NotePropertyName runCompleted -NotePropertyValue ((Get-Date).ToString('o')) -Force
+    Write-BackupManifest -Path (Join-Path $Path 'manifest.json') -Manifest $manifest
+}
+
 function Get-BackupFileProblem {
     <#
     .SYNOPSIS
@@ -3211,6 +3227,131 @@ function Add-RunChange {
     Write-BootstrapLog -Path $LogPath -Message "$Label $Text"
 }
 
+function Add-RunFailure {
+    <#
+    .SYNOPSIS
+        Adds a line about a failed run or its rollback to the summary and the run log. A log that cannot be written
+        (such as on a full disk) gives a warning instead of an error, because it must not stop the rollback.
+
+    .PARAMETER Lines
+        The summary lines so far.
+
+    .PARAMETER LogPath
+        The run log. Empty for a run without a log.
+
+    .PARAMETER Text
+        What happened.
+
+    .PARAMETER Level
+        The log level.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[string]] $Lines,
+        [AllowEmptyString()] [AllowNull()] [string] $LogPath,
+        [Parameter(Mandatory)] [string] $Text,
+        [ValidateSet('Info', 'Warning', 'Error')] [string] $Level = 'Info'
+    )
+
+    $Lines.Add($Text)
+    try {
+        Write-BootstrapLog -Path $LogPath -Message $Text -Level $Level
+    }
+    catch {
+        Write-Warning "Could not write to the run log: $($_.Exception.Message)"
+    }
+}
+
+function Invoke-BootstrapRollback {
+    <#
+    .SYNOPSIS
+        Undoes what a failed run changed (ARCHITECTURE.md, "On failure"; ROLLBACK.md, "How restore works") and returns
+        $true, or $false when the rollback itself failed (exit code 2).
+
+    .DESCRIPTION
+        Restores the backup, then the previous Neovim version, each only if the run changed it. Before the first
+        change, Neovim must be closed: an interactive run waits, an unattended one fails (ADR-025). The first failure
+        stops the rollback. A completed rollback is recorded in the backup's manifest (runCompleted, FR-63). Every
+        action is added to the summary and the log (FR-80).
+
+    .PARAMETER BackupPath
+        The backup folder this run made, or empty.
+
+    .PARAMETER RestoreBackup
+        The backup was completed, so the live folders are restored from it. Without it, the backup failed and its items
+        were already moved back.
+
+    .PARAMETER NeovimChanged
+        This run installed another Neovim version.
+
+    .PARAMETER PreviousNeovimVersion
+        The Neovim version found in step 0, or empty if none was installed.
+
+    .PARAMETER WinGetId
+        The Neovim package ID from the release manifest.
+
+    .PARAMETER Force
+        The run is unattended: never wait for Neovim to close.
+
+    .PARAMETER Lines
+        The summary lines so far.
+
+    .PARAMETER LogPath
+        The run log.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowEmptyString()] [AllowNull()] [string] $BackupPath,
+        [switch] $RestoreBackup,
+        [switch] $NeovimChanged,
+        [AllowEmptyString()] [AllowNull()] [string] $PreviousNeovimVersion,
+        [Parameter(Mandatory)] [string] $WinGetId,
+        [switch] $Force,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[string]] $Lines,
+        [AllowEmptyString()] [AllowNull()] [string] $LogPath
+    )
+
+    $report = @{ Lines = $Lines; LogPath = $LogPath }
+    $restoreNeovim = $NeovimChanged -and $PreviousNeovimVersion
+    if ($NeovimChanged -and -not $PreviousNeovimVersion) {
+        Add-RunFailure @report -Text 'Neovim was not installed before this run; the new one was left in place.'
+    }
+
+    try {
+        # Rollback was not asked for separately, so -Confirm does not ask again: a declined part would leave the machine
+        # half restored.
+        if ($RestoreBackup -or $restoreNeovim) {
+            Wait-NeovimClosed -Force:$Force
+        }
+        if ($RestoreBackup) {
+            $restored = Restore-ConfigurationBackup -Path $BackupPath -Confirm:$false
+            $text = "Rolled back: configuration and plugin data ($($restored.Items -join ', ')) restored from $BackupPath."
+            if ($restored.FailedPath) {
+                $text += " The files of the failed run are in $($restored.FailedPath)."
+            }
+            Add-RunFailure @report -Text $text
+        }
+        if ($restoreNeovim) {
+            $neovim = Restore-NeovimVersion -WinGetId $WinGetId -PreviousVersion $PreviousNeovimVersion -Confirm:$false
+            $text = "Rolled back: Neovim $($neovim.Version) reinstalled."
+            if ($neovim.Uninstalled) {
+                $text += ' The newer version was uninstalled first, because WinGet could not install over it.'
+            }
+            Add-RunFailure @report -Text $text
+        }
+        # The folder of a failed backup is normally gone (ADR-028).
+        if ($RestoreBackup -or ($BackupPath -and (Test-Path -LiteralPath (Join-Path $BackupPath 'manifest.json')))) {
+            Write-BackupRunCompleted -Path $BackupPath
+        }
+        return $true
+    }
+    catch {
+        Add-RunFailure @report -Text "Rollback failed: $($_.Exception.Message)" -Level Error
+        return $false
+    }
+}
+
 function Invoke-NeovimBootstrap {
     <#
     .SYNOPSIS
@@ -3221,9 +3362,10 @@ function Invoke-NeovimBootstrap {
         the paths, the Neovim recheck, the backup approved in step 0, and deployment; plugins, Mason tools, and
         tree-sitter parsers; and a check that Neovim starts with no errors. When the configuration is current and the
         plugin data is not, only the plugin data is repaired, after the Neovim recheck. Exit codes (NFR-09): 0
-        success, including -WhatIf and "nothing to change"; 1 a step failed (shared dependencies installed earlier in
-        the run are kept and listed, ADR-028; a failure after the backup prints its path for ROLLBACK.md, Manual
-        recovery); 2 a backup failed and could not be moved back; 3 stopped in step 0 before changing anything.
+        success, including -WhatIf and "nothing to change"; 1 a step failed and what the run changed was rolled back
+        (shared dependencies installed earlier in the run are kept and listed, ADR-028); 2 a step failed and so did the
+        rollback (the backup and log paths are printed for ROLLBACK.md, Manual recovery); 3 stopped in step 0 before
+        changing anything.
 
         Each run except -WhatIf writes a log (FR-80) and names it in the summary. A -WhatIf run leaves the session
         PATH as it found it, and says so if detection had changed it.
@@ -3268,6 +3410,12 @@ function Invoke-NeovimBootstrap {
     # The run log and the backup are named by the same start time.
     $startedAt = Get-Date
     $backupPath = $null
+    # What rollback has to undo. $neovimUnknown: step 2 started and did not finish.
+    $neovimChanged = $false
+    $neovimUnknown = $false
+    $treeSitterInstalled = $null
+    # Files are written that no backup covers: a first install, or a repair.
+    $writesWithoutBackup = $false
 
     try {
         try {
@@ -3316,8 +3464,11 @@ function Invoke-NeovimBootstrap {
 
             $step = 'step 2 (Neovim)'
             $installWarnings = @()
+            $neovimUnknown = $true
             $result = Install-Neovim -WinGetId $manifest.Neovim.WinGetId -Version $manifest.Neovim.Version `
                 -AllowDowngrade:$preflight.AllowDowngrade -WarningVariable installWarnings
+            $neovimUnknown = $false
+            $neovimChanged = [bool] ($result -and $result.Action -eq 'Installed')
             $results.Add($result)
             if ($result) {
                 Add-RunChange @record -Label $labels[$result.Action] -Text "$($result.Name) $($result.Version)"
@@ -3330,6 +3481,9 @@ function Invoke-NeovimBootstrap {
             $result = Install-TreeSitterCli -WinGetId $manifest.TreeSitterCli.WinGetId -Version $manifest.TreeSitterCli.Version
             $results.Add($result)
             if ($result) {
+                if ($result.Action -eq 'Installed') {
+                    $treeSitterInstalled = $result.Version
+                }
                 Add-RunChange @record -Label $labels[$result.Action] -Text "$($result.Name) $($result.Version)"
             }
 
@@ -3374,6 +3528,7 @@ function Invoke-NeovimBootstrap {
 
                 # Step 6: deploy into the now empty or new configuration folder.
                 $step = 'step 6 (deployment)'
+                $writesWithoutBackup = -not $preflight.BackupNeeded -and -not $isWhatIf
                 $deployment = Install-NeovimConfiguration -ConfigPath $paths.Config -WhatIf:$isWhatIf
                 $label = if ($deployment.Status -eq 'Deployed') { 'deployed' } else { 'would deploy' }
                 $suffix = if ($preflight.BackupNeeded) { '' } else { ' (no backup needed)' }
@@ -3392,6 +3547,7 @@ function Invoke-NeovimBootstrap {
                 # Repair mode. Nothing was written yet, so Neovim is checked here (FR-34, ADR-025).
                 Write-BootstrapLog -Path $run.LogPath -Message 'Plugin data is missing or incomplete; repairing it.'
                 Wait-NeovimClosed -Force:$Force
+                $writesWithoutBackup = $true
             }
             $plugins = Invoke-PluginRestore -ConfigPath $paths.Config -DataPath $dataPath -WhatIf:$isWhatIf
             foreach ($line in Get-PluginDataSummary -Status $plugins.Status -Kind 'plugins' -Name $plugins.Plugins `
@@ -3419,30 +3575,65 @@ function Invoke-NeovimBootstrap {
                 }
                 Add-RunChange @record -Label 'verified' -Text 'Neovim starts with no errors'
             }
+            if ($backupPath) {
+                $step = 'recording in the backup that the run finished'
+                Write-BackupRunCompleted -Path $backupPath
+            }
         }
         catch {
             $run.ExitCode = 1
-            # A backup that failed and could not be moved back needs manual recovery (exit 2).
-            $manualRecovery = $_.Exception.Data -and $_.Exception.Data['MoveBackFailed'] -eq $true
-            $lines.Add("Failed in ${step}: $($_.Exception.Message)")
-            Write-BootstrapLog -Path $run.LogPath -Message "Failed in ${step}: $($_.Exception.Message)" -Level Error
-            if ($manualRecovery) {
-                $run.ExitCode = 2
-                $recoveryText = ("Manual recovery is needed: the backup is at $($_.Exception.Data['BackupPath']). " +
-                    'See ROLLBACK.md, Manual recovery.')
-                $lines.Add($recoveryText)
-                Write-BootstrapLog -Path $run.LogPath -Message $recoveryText -Level Error
+            $failure = $_.Exception
+            $report = @{ Lines = $lines; LogPath = $run.LogPath }
+            Add-RunFailure @report -Text "Failed in ${step}: $($failure.Message)" -Level Error
+
+            # A failed backup names its folder and whether its items could not be moved back (New-ConfigurationBackup).
+            $moveBackFailed = $failure.Data -and $failure.Data['MoveBackFailed'] -eq $true
+            $keptBackup = $backupPath
+            if (-not $keptBackup -and $failure.Data -and $failure.Data['BackupPath']) {
+                $keptBackup = $failure.Data['BackupPath']
             }
-            if ($backupPath) {
-                $restoreText = ("The previous configuration and plugin data are in the backup at $backupPath. Restore " +
-                    'them as described in ROLLBACK.md, Manual recovery.')
-                $lines.Add($restoreText)
-                Write-BootstrapLog -Path $run.LogPath -Message $restoreText -Level Error
+            $previous = [string] $preflight.NeovimVersion
+            if ($neovimUnknown -and -not $isWhatIf) {
+                # The failed install may or may not have changed Neovim. When that cannot be determined, assume it did.
+                try {
+                    $current = [string] (Get-InstalledNeovimVersion -WinGetId $manifest.Neovim.WinGetId)
+                    $neovimChanged = $current -ne $previous
+                }
+                catch {
+                    $neovimChanged = $true
+                    Add-RunFailure @report -Text "Could not check Neovim after the failure: $($_.Exception.Message)" -Level Warning
+                }
+            }
+
+            if ($moveBackFailed) {
+                # Part of the user's setup is in the backup and part in place: nothing more is changed.
+                $run.ExitCode = 2
+                if ($neovimChanged -and $previous) {
+                    Add-RunFailure @report -Text "Neovim $previous was not restored." -Level Error
+                }
+            }
+            elseif (-not $isWhatIf) {
+                $rolledBack = Invoke-BootstrapRollback -BackupPath $keptBackup -RestoreBackup:([bool] $backupPath) `
+                    -NeovimChanged:$neovimChanged -PreviousNeovimVersion $previous -WinGetId $manifest.Neovim.WinGetId `
+                    -Force:$Force @report
+                if (-not $rolledBack) {
+                    $run.ExitCode = 2
+                }
+            }
+
+            if ($run.ExitCode -eq 2) {
+                $where = if ($keptBackup) { "the backup is at $keptBackup. " } else { 'this run made no backup. ' }
+                Add-RunFailure @report -Text "Manual recovery is needed: ${where}See ROLLBACK.md, Manual recovery." -Level Error
+            }
+            if ($writesWithoutBackup) {
+                Add-RunFailure @report -Text ('There was nothing to replace, so this run made no backup. The configuration ' +
+                    'and plugin data it had already installed were left in place; the next run continues from there.')
+            }
+            if ($treeSitterInstalled) {
+                Add-RunFailure @report -Text "tree-sitter-cli $treeSitterInstalled, installed in this run, was kept."
             }
             if ($kept.Count -gt 0) {
-                $keptText = "Shared dependencies installed in this run were kept: $($kept -join ', ')."
-                $lines.Add($keptText)
-                Write-BootstrapLog -Path $run.LogPath -Message $keptText
+                Add-RunFailure @report -Text "Shared dependencies installed in this run were kept: $($kept -join ', ')."
             }
             return $run
         }
