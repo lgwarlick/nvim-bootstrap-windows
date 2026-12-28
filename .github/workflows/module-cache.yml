@@ -1,0 +1,38 @@
+# Fills the module cache that the pull request checks use (#166). A pull request can read a cache made on main, but not
+# one made by another pull request, so the cache has to be made here.
+name: Module cache
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  modules:
+    name: Cache the PowerShell modules
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      # The key names the exact versions, so a changed pin never uses an old cache. This step must be the same in
+      # pull-request.yml and module-cache.yml (#166).
+      - name: Cache the PowerShell modules
+        id: modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Documents/WindowsPowerShell/Modules/Pester/5.9.1
+            ~/Documents/WindowsPowerShell/Modules/PSScriptAnalyzer/1.25.0
+          key: windows-powershell-Pester-5.9.1-PSScriptAnalyzer-1.25.0
+
+      - name: Install Pester
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: Install-Module -Name Pester -RequiredVersion 5.9.1 -Repository PSGallery -Scope CurrentUser -SkipPublisherCheck -Force
+
+      - name: Install PSScriptAnalyzer
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Repository PSGallery -Scope CurrentUser -Force
