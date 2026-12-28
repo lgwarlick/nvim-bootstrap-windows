@@ -43,7 +43,11 @@ Describe 'Install-TreeSitterParsers with the real Neovim' {
         $first = Invoke-Install
         # 2. Nothing left to do.
         $second = Invoke-Install
-        # 3. What a stopped install leaves: a library without its revision.
+        # 3. What a stopped install leaves: a library without its revision. An earlier build also left a file in Neovim's
+        # cache folder that nvim-treesitter cannot delete, because its path passes 260 characters (#151).
+        $leftover = Join-Path $env:XDG_CACHE_HOME "nvim\tree-sitter-yaml\$('a' * 120)\$('b' * 120)"
+        [System.IO.Directory]::CreateDirectory("\\?\$leftover") | Out-Null
+        [System.IO.File]::WriteAllText("\\?\$leftover\left.over", 'leftover')
         Remove-Item -LiteralPath (Join-Path $paths.Data 'site\parser-info\yaml.revision')
         $repair = Invoke-Install
 
@@ -117,8 +121,9 @@ io.stdout:write(vim.json.encode(result))
         $second.Status | Should -Be 'Unchanged'
     }
 
-    It 'repairs an interrupted install' {
+    It 'repairs an interrupted install, also when an earlier build left files that cannot be deleted (#151)' {
         $repair.Status | Should -Be 'Installed'
         $repair.Parsers | Should -Be 'yaml'
+        [System.IO.File]::Exists("\\?\$leftover\left.over") | Should -BeTrue
     }
 }

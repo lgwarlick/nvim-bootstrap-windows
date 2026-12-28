@@ -145,6 +145,12 @@ To be resolved in the phase that owns them; none may be worked around silently.
 7. **Smart App Control can block parsers.** When it is on, Windows may refuse to load a parser that was just built
    (error 4551; event 3077 in the CodeIntegrity log), whichever compiler built it. The run reports the parser and
    continues (FR-50, FR-51, ADR-030).
+8. **Long paths can block a second parser build.** The terraform and hcl parsers come from a repository with very long
+   file names. When a path in Neovim's cache folder passes 260 characters, nvim-treesitter cannot delete the file after
+   the build, and the next build of that parser fails (`EPERM`). **Resolved (Phase 05):** `Install-TreeSitterParsers`
+   sets `XDG_CACHE_HOME` to a new, empty folder (`nvb-` and four characters) for the one Neovim start that builds
+   parsers. The folder is in the user's own `XDG_CACHE_HOME`, or in the temporary folder without one. It is not deleted
+   (ADR-028); on the reference test device a build of all four parsers left at most 0.33 MB (2026-12-27).
 
 ## Open questions
 
