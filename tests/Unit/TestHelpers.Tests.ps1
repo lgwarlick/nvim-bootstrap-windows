@@ -307,3 +307,55 @@ Describe 'Add-StoreAliasStub' {
         { Add-StoreAliasStub -TestDrivePath $TestDrive } | Should -Throw '*isolation guard*'
     }
 }
+
+Describe 'Get-FileSnapshot and Get-LostFile' {
+    BeforeEach {
+        # A new folder for each test: TestDrive is shared by the tests of a block.
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $folders = @{
+            ConfigPath = Join-Path $root 'nvim'
+            DataPath   = Join-Path $root 'nvim-data'
+            BackupRoot = Join-Path $root 'backups'
+        }
+        $file = Join-Path $folders.ConfigPath 'lua\mine.lua'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $file), $folders.DataPath -Force | Out-Null
+        [System.IO.File]::WriteAllText($file, '-- mine')
+        [System.IO.File]::WriteAllText((Join-Path $folders.DataPath 'history'), 'history')
+        $snapshot = @(Get-FileSnapshot -Path $folders.ConfigPath, $folders.DataPath, (Join-Path $root 'missing'))
+        $backup = Join-Path $folders.BackupRoot '2026-11-25T14-03-07'
+    }
+
+    It 'lists every file with its hash' {
+        $snapshot.Count | Should -Be 2
+        $snapshot[0].Path | Should -Be $file
+        $snapshot[0].Hash | Should -Be (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    }
+
+    It 'reports nothing when every file is where it was' {
+        Get-LostFile -Snapshot $snapshot @folders | Should -BeNullOrEmpty
+    }
+
+    It 'accepts a file that was moved to its place in a backup' {
+        New-Item -ItemType Directory -Path $backup -Force | Out-Null
+        [System.IO.Directory]::Move($folders.ConfigPath, (Join-Path $backup 'config'))
+
+        Get-LostFile -Snapshot $snapshot @folders | Should -BeNullOrEmpty
+    }
+
+    It 'reports a file that <Case>' -ForEach @(
+        @{ Case = 'is gone'; Target = 'aside' }
+        @{ Case = 'is in a backup, but not at its place'; Target = 'backups\2026-11-25T14-03-07\other' }
+    ) {
+        $destination = Join-Path $root $Target
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        [System.IO.Directory]::Move($folders.ConfigPath, $destination)
+
+        Get-LostFile -Snapshot $snapshot @folders | Should -Be $file
+    }
+
+    It 'reports a file whose content changed' {
+        [System.IO.File]::WriteAllText($file, '-- other')
+
+        Get-LostFile -Snapshot $snapshot @folders | Should -Be $file
+    }
+}

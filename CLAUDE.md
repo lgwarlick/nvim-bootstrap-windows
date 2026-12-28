@@ -90,7 +90,8 @@ to `Get-ValidationCheck` in the script.
 
 Shared test helpers are in `tests/TestHelpers.psm1`. Integration tests that use Neovim or bootstrapper paths call
 `Enter-TestSandbox -TestDrivePath $TestDrive` first, `Assert-TestSandbox` (the isolation guard) before doing anything,
-and `Exit-TestSandbox` in `AfterEach` or `AfterAll`.
+and `Exit-TestSandbox` in `AfterEach` or `AfterAll`. `tests/Integration/FakeMachine.ps1` (dot-sourced) fakes only the
+external programs, so a full run uses the real module; `Get-FileSnapshot` and `Get-LostFile` prove that no user file was lost.
 
 Every pull request runs validation and the Unit and Integration suites in GitHub Actions
 (`.github/workflows/pull-request.yml`, ADR-026). See the result with `gh pr checks`, and the log of a failed run with
