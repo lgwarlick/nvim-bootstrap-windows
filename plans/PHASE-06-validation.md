@@ -40,9 +40,9 @@ Test full bootstrap execution, broken configurations, failed plugin installation
 - Upgrade from an earlier release (FR-02): a fixture "previous release" with different pins is installed, then the
   current release is run over it.
 - A `-WhatIf` run of every scenario changes nothing.
-- Interrupted execution (FR-63): each backup manifest records when its run finished (`runCompleted`). At startup,
-  if the newest backup belongs to a run that never finished, stop with exit 3, report the interrupted run and its
-  backup path, and explain how to restore it with `Restore-ConfigurationBackup`.
+- Interrupted execution (FR-63, ADR-032): each backup manifest records when its run finished (`runCompleted`). If the
+  newest backup belongs to a run that never finished, the next run recovers from it after approval and then continues,
+  as in ROLLBACK.md ("Recovery from an interrupted run"). Without approval it stops with exit 3.
 
 ### Recovery scenarios
 Each scenario injects one failure and checks the restored state and the exit code:
@@ -81,8 +81,10 @@ Each scenario injects one failure and checks the restored state and the exit cod
   exists afterwards, either in its live location or in the backup.
 - **End-to-end (Windows Sandbox, real WinGet and Neovim):** fresh install, rerun, existing configuration, upgrade,
   a real Neovim downgrade with rollback, and an interrupted run (process stopped after backup, before deployment)
-  followed by a run that must stop with exit 3.
-- Interrupted-run detection (unit): newest backup finished / unfinished / no backups.
+  followed by a run that stops with exit 3 without approval, and a run that recovers and finishes with approval.
+- Interrupted runs (unit): newest backup finished / unfinished / already resolved / no backups; a `-recovery` folder
+  is ignored; interrupted during the backup; interrupted during the recovery; the previous
+  Neovim no longer offered (kept, reported, run continues); recovery fails (exit 2).
 - Phase 03–05 suites still pass.
 
 ## Implementation Constraints

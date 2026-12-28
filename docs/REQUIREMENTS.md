@@ -71,7 +71,7 @@ demonstrated.
 | FR-60 | If configuration deployment or plugin installation fails, restore the previous configuration and plugin data from the backup. | Integration tests: injected failures |
 | FR-61 | If the run changed the Neovim version and a later step fails, reinstall the previously installed Neovim version. | Integration test (WinGet mocked) |
 | FR-62 | Never delete backups automatically. The one exception is the folder of a failed backup after everything was moved back and verified, which holds no backed-up files (ADR-028). | Unit tests; code review; validation check |
-| FR-63 | If the newest backup belongs to a run that never finished (for example, interrupted by Ctrl+C or power loss), stop before making changes, report the interrupted run and its backup path, and explain how to restore it. | Unit tests; end-to-end test |
+| FR-63 | If the newest backup belongs to a run that never finished (for example, interrupted by Ctrl+C or power loss), report the interrupted run and its backup path and, with approval as in FR-33, recover from it: keep the partial state in a new backup folder, restore the configuration, the plugin data, and the previous Neovim version, and then continue with the run. If WinGet no longer offers that Neovim version, keep the installed one and report it. Without approval, stop before making changes (ADR-032). | Unit tests; end-to-end test |
 
 Backup and recovery details are defined in ROLLBACK.md.
 
@@ -100,7 +100,7 @@ Backup and recovery details are defined in ROLLBACK.md.
 | NFR-06 | Tested with Pester 5 (unit and integration). Unit tests mock all external commands; integration tests use isolated temporary paths and are non-destructive to the host. Tests cover success, failure, idempotency, and recovery. | Test suite |
 | NFR-07 | The development tools listed in COMPATIBILITY.md (Development tools) are prerequisites installed in CurrentUser scope. The bootstrapper never installs or modifies them. | Code review |
 | NFR-08 | Supports the x64 CPU architecture only. On any other architecture, stop with a clear message before making changes. Other architectures may be added in later releases. | Unit tests: architecture check |
-| NFR-09 | The bootstrapper returns distinct exit codes: success (including nothing to change); failed with no changes, or with every change rolled back except shared dependencies, which are kept and reported (ADR-028); failed with rollback also failed (manual recovery needed); stopped awaiting approval or an unmet precondition. Code values are defined in ARCHITECTURE.md. | Unit/integration tests per outcome |
+| NFR-09 | The bootstrapper returns distinct exit codes: success (including nothing to change); failed with no changes, or with every change rolled back except shared dependencies, which are kept and reported (ADR-028), and a completed recovery from an earlier run, which is kept (ADR-032); failed with rollback also failed (manual recovery needed); stopped awaiting approval or an unmet precondition. Code values are defined in ARCHITECTURE.md. | Unit/integration tests per outcome |
 
 ## Out of scope
 
