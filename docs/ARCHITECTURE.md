@@ -130,6 +130,12 @@ bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
 A completed recovery from an interrupted run is kept when a later step fails; that step's rollback returns to the
 recovered state (ADR-032).
 
+Two things that a failed run installed are left in place, and reported in the summary and the log (ADR-034):
+
+- **tree-sitter-cli**, if step 3 installed it and a later step fails. The version found before is not reinstalled.
+- **The configuration and plugin data of a run that made no backup** (a first install, or a repair of the plugin
+  data), if steps 6–8 fail. Nothing of the user's was replaced; the next run continues from there.
+
 Before rollback moves, copies, or reinstalls anything, it checks that Neovim is closed (FR-34). An interactive run
 asks the user to close it and waits; a cancel or an unattended run stops with exit 2 before rollback touches
 anything (ADR-025).
@@ -139,7 +145,7 @@ anything (ADR-025).
 | Code | Meaning |
 |---|---|
 | 0 | Success, including "nothing to change" and `-WhatIf` runs |
-| 1 | Failed; nothing was changed, or every change was rolled back successfully. Shared (Tier B) dependencies installed earlier in the run are kept (ADR-028) and listed in the summary, and a completed recovery from an earlier run is kept (ADR-032) |
+| 1 | Failed; nothing was changed, or every change was rolled back successfully. Shared (Tier B) dependencies installed earlier in the run are kept (ADR-028) and listed in the summary, and a completed recovery from an earlier run is kept (ADR-032). tree-sitter-cli, and files that no backup covers, are left in place and reported (ADR-034) |
 | 2 | Failed **and** rollback failed, or recovery from an interrupted run failed; manual recovery needed (see ROLLBACK.md) |
 | 3 | Stopped before changing anything: unmet precondition or approval not given |
 

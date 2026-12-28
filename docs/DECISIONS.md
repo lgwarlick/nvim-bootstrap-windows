@@ -42,6 +42,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-031](#adr-031-install-programs-for-the-whole-machine) | Install programs for the whole machine | Accepted |
 | [ADR-032](#adr-032-recover-from-an-interrupted-run-automatically) | Recover from an interrupted run automatically | Accepted |
 | [ADR-033](#adr-033-back-up-the-parser-revision-files) | Back up the parser revision files | Accepted |
+| [ADR-034](#adr-034-what-a-failed-run-leaves-in-place) | What a failed run leaves in place | Accepted |
 
 ---
 
@@ -531,3 +532,20 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Consequences:** After a rollback, the revision files again describe the restored parsers. A backup made before this
   decision does not list the folder; restoring it leaves the folder as it is. Rejected: documenting an exception to
   the rule that nothing is overwritten without a backup.
+
+## ADR-034: What a failed run leaves in place
+
+- **Status:** Accepted (2026-12-28). Adds to [ADR-028](#adr-028-rollback-scope-and-method-revised). Decided in issue
+  #175.
+- **Context:** Rollback restores from the backup and reinstalls the previous Neovim. No document covered two cases: a
+  run that fails without having made a backup (a fresh machine, or a repair of the plugin data), and a tree-sitter-cli
+  that the run installed.
+- **Decision:** Both are left in place, reported in the summary and the log, and do not change the exit code (1 if
+  everything else was rolled back).
+  - Without a backup, the configuration and plugin data that the run had already installed stay. The next run
+    continues from there.
+  - tree-sitter-cli stays at the release's version, also if another version was installed before.
+- **Consequences:** Nothing of the user's is replaced in the first case, and a rerun reuses finished downloads. In the
+  second case, a user who had another tree-sitter-cli version keeps the release's version after a failed run; the
+  bootstrapper uses the program only to build parsers. Rejected: moving the files into a new folder under `backups\` and
+  reinstalling the previous tree-sitter-cli (more rollback steps that can fail themselves, for little gain).
