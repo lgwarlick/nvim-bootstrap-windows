@@ -788,6 +788,35 @@ function Get-NeovimPath {
     }
 }
 
+function ConvertTo-LongPath {
+    <#
+    .SYNOPSIS
+        Returns a full path with the prefix \\?\, which turns off the limit of 260 characters.
+
+    .DESCRIPTION
+        Without it, Windows PowerShell 5.1 does not find files with longer paths. Mason packages have deep folders, and
+        a backup folder is longer than the data folder, so such paths occur in backups.
+
+    .PARAMETER Path
+        A full path of a drive or a network share. A path that already has the prefix is returned as it is.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    if ($Path.StartsWith('\\?\')) {
+        return $Path
+    }
+    # Windows does not resolve . and .. in a path with the prefix.
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full.StartsWith('\\')) {
+        return '\\?\UNC\' + $full.Substring(2)
+    }
+    return '\\?\' + $full
+}
+
 function Get-FileHashList {
     <#
     .SYNOPSIS
@@ -810,7 +839,7 @@ function Get-FileHashList {
         [switch] $SizeOnly
     )
 
-    $root = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $root = (ConvertTo-LongPath -Path $Path).TrimEnd('\')
     $files = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force)
     $entries = foreach ($file in $files) {
         [pscustomobject] @{
@@ -1002,8 +1031,9 @@ function Get-BackupFileProblem {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Files
     )
 
+    $longRoot = (ConvertTo-LongPath -Path $Root).TrimEnd('\')
     foreach ($file in $Files) {
-        $path = Join-Path $Root $file.path
+        $path = "$longRoot\$($file.path)"
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             "${ItemName}: $($file.path) is missing."
             continue
@@ -1272,12 +1302,15 @@ function Copy-BackupDirectory {
         [Parameter(Mandatory)] [string] $Destination
     )
 
+    # Join-Path and Split-Path do not accept the prefix.
+    $Source = ConvertTo-LongPath -Path $Source
+    $Destination = ConvertTo-LongPath -Path $Destination
     [void] [System.IO.Directory]::CreateDirectory($Destination)
     foreach ($file in [System.IO.Directory]::GetFiles($Source)) {
-        [System.IO.File]::Copy($file, (Join-Path $Destination (Split-Path -Leaf $file)), $false)
+        [System.IO.File]::Copy($file, "$Destination\$([System.IO.Path]::GetFileName($file))", $false)
     }
     foreach ($folder in [System.IO.Directory]::GetDirectories($Source)) {
-        Copy-BackupDirectory -Source $folder -Destination (Join-Path $Destination (Split-Path -Leaf $folder))
+        Copy-BackupDirectory -Source $folder -Destination "$Destination\$([System.IO.Path]::GetFileName($folder))"
     }
 }
 
