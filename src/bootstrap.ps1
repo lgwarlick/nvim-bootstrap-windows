@@ -6,10 +6,11 @@
 .DESCRIPTION
     Imports the NeovimBootstrap module from this folder, runs Invoke-NeovimBootstrap, prints its summary, and exits
     with its code (ARCHITECTURE.md, "Exit codes"): 0 success, 1 failed and rolled back (shared dependencies kept),
-    2 failed and rollback failed, 3 stopped before changing anything.
+    2 failed and rollback failed, or recovery from an interrupted run failed, 3 stopped before changing anything.
 
 .PARAMETER Force
-    Approves replacing an existing configuration without a prompt. Never approves a Neovim downgrade.
+    Approves recovering from an interrupted run and replacing an existing configuration without a prompt.
+    Never approves a Neovim downgrade.
 
 .PARAMETER AllowNeovimDowngrade
     Approves installing this release's Neovim over a newer one without a prompt.

@@ -130,6 +130,12 @@ does not restore by hand or edit a manifest.
 Its run was interrupted if its manifest has neither `runCompleted` nor `resolvedAt`. This includes a run whose
 rollback failed (exit code 2).
 
+- Only folders named like a run (`<timestamp>`) count.
+- A folder with no readable manifest and no backed-up files is from a run that stopped before it moved anything. It is
+  skipped, and the next newest folder is checked.
+- If the backup cannot be restored (files are missing or changed, or files are there but the manifest cannot be read),
+  or a folder to move is on a different drive, the run stops with exit code 3, changes nothing, and says why.
+
 **Approval (step 0).** Report the interrupted run and its backup path, and ask, or accept `-Force` (FR-33). Without
 approval, stop with exit code 3 and change nothing. All other checks of step 0 come before the recovery starts,
 including that Neovim is closed (FR-34) and that WinGet offers the versions to install. If it no

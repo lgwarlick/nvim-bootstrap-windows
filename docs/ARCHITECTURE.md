@@ -69,6 +69,8 @@ and the one-responsibility-per-function rule.
 | Deployment | `Test-ConfigurationCurrent`, `Get-FileHashList`, `Install-NeovimConfiguration` | Yes |
 | Plugins and tools | `Invoke-PluginRestore`, `Install-MasonTools`, `Install-TreeSitterParsers` | Yes |
 | Verification | `Test-NeovimSetup` | No |
+| Interrupted run | `Get-InterruptedBackup`, `Get-InterruptedRunRecovery` (what the recovery would do), `Confirm-InterruptedRunRecovery` (the FR-63 prompt) | No |
+| Recovery | `Invoke-InterruptedRunRecovery` (FR-63) | Yes |
 | Rollback | `Invoke-BootstrapRollback`, `Restore-ConfigurationBackup`, `Restore-NeovimVersion` | Yes |
 | Orchestration | `Invoke-NeovimBootstrap` | Yes (via the functions above) |
 
