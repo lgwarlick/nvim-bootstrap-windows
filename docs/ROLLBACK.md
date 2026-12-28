@@ -113,8 +113,9 @@ steps 2–5.
 4. **Neovim.** If the run changed the Neovim version, reinstall `previousNeovimVersion` via WinGet (FR-61). If
    WinGet cannot install the older version over the newer one, uninstall the newer Neovim and then install
    `previousNeovimVersion`. Before uninstalling, confirm WinGet still offers `previousNeovimVersion`; if it does not,
-   do not uninstall, and stop with exit code 2. If no Neovim was installed before the run, the newly installed
-   Neovim is left in place.
+   do not uninstall, and stop with exit code 2. Uninstall only when WinGet or the installer refuses to replace the
+   newer version; after any other failure, such as a failed download, keep the installed Neovim and stop with exit
+   code 2. If no Neovim was installed before the run, the newly installed Neovim is left in place.
 5. **Record** the outcome in the manifest (`status: restored`) and the run log.
 
 If any restore step fails, the run stops with **exit code 2**, prints the backup and log paths, and leaves both

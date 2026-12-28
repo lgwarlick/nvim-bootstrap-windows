@@ -405,3 +405,161 @@ Describe 'Install-TreeSitterCli installs' {
             Should -Throw '*0.25.0*0.27.2*'
     }
 }
+
+Describe 'Restore-NeovimVersion' {
+    # ROLLBACK.md, "How restore works" step 4 (FR-61, FR-71; ADR-028). The WinGet mock keeps the installed version.
+    BeforeAll {
+        function Invoke-Restore {
+            param([AllowNull()] [string] $Previous = '0.11.5', [switch] $Preview)
+
+            InModuleScope NeovimBootstrap -Parameters @{ Previous = $Previous; Preview = $Preview } {
+                param($Previous, $Preview)
+                Restore-NeovimVersion -WinGetId 'Neovim.Neovim' -PreviousVersion $Previous -WhatIf:$Preview
+            }
+        }
+
+        function Get-ChangeCall {
+            # The WinGet calls that change the system, in order.
+            @($script:calls | Where-Object { $_ -match '^(install|uninstall)' })
+        }
+    }
+
+    BeforeEach {
+        $script:installed = [version] '0.12.6'
+        $script:offered = $true
+        # What installing over an existing Neovim does: 0 works; another code fails with it.
+        $script:overCode = 0
+        # Whether installing works when no Neovim is installed.
+        $script:cleanInstallWorks = $true
+        $script:calls = New-Object System.Collections.Generic.List[string]
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet {
+            $script:calls.Add("$Command $Version".Trim())
+            $code = 0
+            switch ($Command) {
+                'show' { if (-not $script:offered) { $code = -1978335209 } }
+                'uninstall' { $script:installed = $null }
+                'install' {
+                    if ($script:installed) { $code = $script:overCode }
+                    elseif (-not $script:cleanInstallWorks) { $code = -1978335224 }
+                    if ($code -eq 0) { $script:installed = [version] $Version }
+                    elseif ($code -ne -1978335135) {
+                        $exception = New-Object System.InvalidOperationException ('winget install failed with exit code 0x{0:X8}.' -f $code)
+                        $exception.Data['ExitCode'] = $code
+                        throw $exception
+                    }
+                }
+            }
+            [pscustomobject] @{ Output = [string[]] @(); ExitCode = $code }
+        }
+        Mock -ModuleName NeovimBootstrap Invoke-NeovimHeadless { throw 'Unexpected Invoke-NeovimHeadless call.' }
+        Mock -ModuleName NeovimBootstrap Get-InstalledNeovimVersion { $script:installed }
+        Mock -ModuleName NeovimBootstrap Update-SessionPath { }
+    }
+
+    It 'installs the previous version over the newer one, without uninstalling' {
+        $result = Invoke-Restore
+
+        $result.Action | Should -Be 'Restored'
+        $result.Version | Should -Be ([version] '0.11.5')
+        $result.ReplacedVersion | Should -Be ([version] '0.12.6')
+        $result.Uninstalled | Should -BeFalse
+        Get-ChangeCall | Should -Be @('install 0.11.5')
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 1 -Exactly
+    }
+
+    It 'uninstalls the newer Neovim and installs the previous one when WinGet refuses: <Name>' -ForEach @(
+        @{ Name = 'the installer failed'; Code = -1978335226 }
+        @{ Name = 'package already installed'; Code = -1978335135 }
+        @{ Name = 'no applicable update'; Code = -1978335189 }
+        @{ Name = 'another version is installed'; Code = -1978334963 }
+        @{ Name = 'a higher version is installed'; Code = -1978334962 }
+        @{ Name = 'upgrade not supported'; Code = -1978334956 }
+    ) {
+        $script:overCode = $Code
+
+        $result = Invoke-Restore
+
+        $result.Action | Should -Be 'Restored'
+        $result.Uninstalled | Should -BeTrue
+        $script:installed | Should -Be ([version] '0.11.5')
+        Get-ChangeCall | Should -Be @('install 0.11.5', 'uninstall', 'install 0.11.5')
+    }
+
+    It 'uninstalls nothing when the install fails for another reason: <Name>' -ForEach @(
+        @{ Name = 'download failed'; Code = -1978335224 }
+        @{ Name = 'hash mismatch'; Code = -1978335215 }
+        @{ Name = 'another installation in progress'; Code = -1978334974 }
+    ) {
+        $script:overCode = $Code
+
+        { Invoke-Restore } | Should -Throw '*0x8A15*'
+
+        $script:installed | Should -Be ([version] '0.12.6')
+        Get-ChangeCall | Should -Be @('install 0.11.5')
+    }
+
+    It 'changes nothing and explains when WinGet no longer offers the previous version (known issue 4)' {
+        $script:offered = $false
+
+        { Invoke-Restore } | Should -Throw '*no longer offers*0.11.5*'
+
+        Get-ChangeCall | Should -BeNullOrEmpty
+    }
+
+    It 'never uninstalls an older Neovim, which can be upgraded in place (ADR-028)' {
+        # The run installed the pinned 0.12.6 over 0.13.0, with approval (FR-12).
+        $script:overCode = -1978335226
+
+        { Invoke-Restore -Previous '0.13.0' } | Should -Throw '*0x8A150006*'
+
+        Get-ChangeCall | Should -Be @('install 0.13.0')
+    }
+
+    It 'installs the previous version when no Neovim is installed any more' {
+        $script:installed = $null
+
+        $result = Invoke-Restore
+
+        $result.Action | Should -Be 'Restored'
+        Get-ChangeCall | Should -Be @('install 0.11.5')
+    }
+
+    It 'says that Neovim is missing, and how to install it, when the install after the uninstall fails' {
+        $script:overCode = -1978335226
+        $script:cleanInstallWorks = $false
+
+        { Invoke-Restore } |
+            Should -Throw '*0x8A150008*not installed*winget install --id Neovim.Neovim --exact --version 0.11.5*'
+    }
+
+    It 'leaves the new Neovim in place when none was installed before the run' {
+        foreach ($previous in $null, '') {
+            $result = Invoke-Restore -Previous $previous
+
+            $result.Action | Should -Be 'LeftInPlace'
+        }
+        $script:calls | Should -BeNullOrEmpty
+    }
+
+    It 'changes nothing when the previous version is already installed' {
+        $script:installed = [version] '0.11.5'
+
+        (Invoke-Restore).Action | Should -Be 'Unchanged'
+
+        $script:calls | Should -BeNullOrEmpty
+    }
+
+    It 'fails when Neovim still reports another version afterwards' {
+        Mock -ModuleName NeovimBootstrap Invoke-WinGet { [pscustomobject] @{ Output = [string[]] @(); ExitCode = 0 } }
+
+        { Invoke-Restore } | Should -Throw '*0.12.6*0.11.5*'
+    }
+
+    It 'changes nothing with -WhatIf (FR-71)' {
+        $result = Invoke-Restore -Preview
+
+        $result.Action | Should -Be 'WouldRestore'
+        Get-ChangeCall | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName NeovimBootstrap Update-SessionPath -Times 0 -Exactly
+    }
+}

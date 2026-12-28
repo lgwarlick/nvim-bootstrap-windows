@@ -50,6 +50,8 @@ Describe 'Invoke-WinGet' {
             Expected = 'show --id Neovim.Neovim --exact --version 0.12.6 --disable-interactivity --accept-source-agreements' }
         @{ Command = 'install'; Version = '0.12.6'
             Expected = 'install --id Neovim.Neovim --exact --version 0.12.6 --disable-interactivity --accept-source-agreements --accept-package-agreements --silent --scope machine' }
+        @{ Command = 'uninstall'; Version = $null
+            Expected = 'uninstall --id Neovim.Neovim --exact --disable-interactivity --accept-source-agreements --silent' }
     ) {
         InModuleScope NeovimBootstrap -Parameters @{ Command = $Command; Version = $Version } {
             param($Command, $Version)
@@ -57,7 +59,7 @@ Describe 'Invoke-WinGet' {
                 Invoke-WinGet -Command $Command -Id 'Neovim.Neovim' -Version $Version -Confirm:$false
             }
             else {
-                Invoke-WinGet -Command $Command -Id 'Neovim.Neovim'
+                Invoke-WinGet -Command $Command -Id 'Neovim.Neovim' -Confirm:$false
             }
         } | Out-Null
 
@@ -91,6 +93,16 @@ Describe 'Invoke-WinGet' {
             Should -Throw '*winget install*Git.Git*0x8A150006*'
     }
 
+    It 'gives the exit code in the exception, for callers that act on it' {
+        $script:exitCode = $script:InstallFailed
+
+        $failure = { InModuleScope NeovimBootstrap {
+                Invoke-WinGet -Command install -Id 'Git.Git' -Version '2.56.1' -Confirm:$false
+            } } | Should -Throw -PassThru
+
+        $failure.Exception.Data['ExitCode'] | Should -Be $script:InstallFailed
+    }
+
     It 'returns the benign exit code <Name> for <Command>' -ForEach @(
         @{ Command = 'list'; Name = 'no package found'; Code = -1978335212 }
         @{ Command = 'show'; Name = 'no package found'; Code = -1978335212 }
@@ -121,6 +133,13 @@ Describe 'Invoke-WinGet' {
 
     It 'installs nothing with -WhatIf (FR-71)' {
         InModuleScope NeovimBootstrap { Invoke-WinGet -Command install -Id 'Git.Git' -Version '2.56.1' -WhatIf } |
+            Should -BeNullOrEmpty
+
+        Should -Invoke -ModuleName NeovimBootstrap Invoke-ExternalProgram -Times 0
+    }
+
+    It 'uninstalls nothing with -WhatIf (FR-71)' {
+        InModuleScope NeovimBootstrap { Invoke-WinGet -Command uninstall -Id 'Neovim.Neovim' -WhatIf } |
             Should -BeNullOrEmpty
 
         Should -Invoke -ModuleName NeovimBootstrap Invoke-ExternalProgram -Times 0
