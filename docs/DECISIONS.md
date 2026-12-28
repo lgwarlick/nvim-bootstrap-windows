@@ -41,6 +41,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-030](#adr-030-smart-app-control-can-block-a-parser) | Smart App Control can block a parser | Accepted |
 | [ADR-031](#adr-031-install-programs-for-the-whole-machine) | Install programs for the whole machine | Accepted |
 | [ADR-032](#adr-032-recover-from-an-interrupted-run-automatically) | Recover from an interrupted run automatically | Accepted |
+| [ADR-033](#adr-033-back-up-the-parser-revision-files) | Back up the parser revision files | Accepted |
 
 ---
 
@@ -517,3 +518,16 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   `Restore-ConfigurationBackup`; an `-AcknowledgeInterruptedRun` switch; stopping when
   the previous Neovim version is no longer offered (every later run would stop too, although step 2 replaces that
   version anyway).
+
+## ADR-033: Back up the parser revision files
+
+- **Status:** Accepted (2026-12-28). Extends the backup scope of
+  [ADR-028](#adr-028-rollback-scope-and-method-revised). Decided in issue #179.
+- **Context:** nvim-treesitter records the revision of each parser it installs in
+  `stdpath('data')\site\parser-info\<name>.revision`. ADR-028 does not list that folder, so a run overwrote existing
+  files there without a backup, and a rollback left the failed run's files next to the restored parsers.
+- **Decision:** `site\parser-info` is backed up and restored in the same set as `site\parser` and `site\queries`.
+  Everything else in ADR-028 is unchanged.
+- **Consequences:** After a rollback, the revision files again describe the restored parsers. A backup made before this
+  decision does not list the folder; restoring it leaves the folder as it is. Rejected: documenting an exception to
+  the rule that nothing is overwritten without a backup.

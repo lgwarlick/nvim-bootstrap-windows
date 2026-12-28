@@ -149,6 +149,8 @@ function Add-MachineUserSetup {
     Write-MachineFile -Path "$data\lazy\mine\init.lua" -Content 'my plugin'
     Write-MachineFile -Path "$data\mason\packages\mine\tool.txt" -Content 'my tool'
     Write-MachineFile -Path "$data\site\parser\lua.so" -Content 'my parser'
+    # The same name as a file that every run writes.
+    Write-MachineFile -Path "$data\site\parser-info\yaml.revision" -Content 'my revision'
     Write-MachineFile -Path "$data\site\queries\lua\highlights.scm" -Content 'my queries'
     Write-MachineFile -Path "$data\shada\main.shada" -Content 'my history'
 }

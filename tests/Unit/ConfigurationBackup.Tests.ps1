@@ -101,8 +101,8 @@ Describe 'New-ConfigurationBackup' {
         }
 
         It 'records every item, whether it existed, and its original path' {
-            @($manifest.items | ForEach-Object { $_.name }) | Should -Be @('config', 'lazy', 'mason', 'parser', 'queries')
-            @($manifest.items | ForEach-Object { $_.existed }) | Should -Be @($true, $true, $false, $true, $false)
+            @($manifest.items | ForEach-Object { $_.name }) | Should -Be @('config', 'lazy', 'mason', 'parser', 'parser-info', 'queries')
+            @($manifest.items | ForEach-Object { $_.existed }) | Should -Be @($true, $true, $false, $true, $false, $false)
             @($manifest.items | ForEach-Object { $_.originalPath }) | Should -Be @($paths.BackupItems | ForEach-Object { $_.Path })
         }
 

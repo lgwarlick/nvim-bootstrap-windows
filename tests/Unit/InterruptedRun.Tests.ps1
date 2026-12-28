@@ -502,7 +502,7 @@ Describe 'Invoke-NeovimBootstrap after an interrupted run' {
             Assert-UserSetup -Backup @(Get-NewBackup)[0]
             $items = (Read-Manifest -Path $interrupted).items
             @($items | Where-Object { $_.PSObject.Properties['leftInPlace'] } | ForEach-Object { $_.name }) |
-                Should -Be 'lazy', 'mason', 'parser', 'queries'
+                Should -Be 'lazy', 'mason', 'parser', 'parser-info', 'queries'
         }
     }
 

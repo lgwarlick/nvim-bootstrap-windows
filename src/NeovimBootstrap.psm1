@@ -706,13 +706,14 @@ function Get-DependencyStatus {
 # --- Paths ----------------------------------------------------------------------------------------------------------
 # Step 4 and the step 0 path checks (ARCHITECTURE.md, "Path resolution"; ADR-023). Read-only.
 
-# What a run backs up and replaces, as one set (ROLLBACK.md, "What is backed up"; ADR-028). Root is the stdpath the
+# What a run backs up and replaces, as one set (ROLLBACK.md, "What is backed up"; ADR-028, ADR-033). Root is the stdpath the
 # item is under; Relative is the part below it; BackupPath is where it goes in a backup folder.
 $script:BackupItemDefinitions = @(
     @{ Name = 'config'; Root = 'Config'; Relative = ''; BackupPath = 'config'; IsConfiguration = $true }
     @{ Name = 'lazy'; Root = 'Data'; Relative = 'lazy'; BackupPath = 'data\lazy'; IsConfiguration = $false }
     @{ Name = 'mason'; Root = 'Data'; Relative = 'mason'; BackupPath = 'data\mason'; IsConfiguration = $false }
     @{ Name = 'parser'; Root = 'Data'; Relative = 'site\parser'; BackupPath = 'data\site\parser'; IsConfiguration = $false }
+    @{ Name = 'parser-info'; Root = 'Data'; Relative = 'site\parser-info'; BackupPath = 'data\site\parser-info'; IsConfiguration = $false }
     @{ Name = 'queries'; Root = 'Data'; Relative = 'site\queries'; BackupPath = 'data\site\queries'; IsConfiguration = $false }
 )
 
