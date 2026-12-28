@@ -40,6 +40,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-029](#adr-029-windows-powershell-51-for-the-powershell-language-server) | Windows PowerShell 5.1 for the PowerShell language server | Accepted |
 | [ADR-030](#adr-030-smart-app-control-can-block-a-parser) | Smart App Control can block a parser | Accepted |
 | [ADR-031](#adr-031-install-programs-for-the-whole-machine) | Install programs for the whole machine | Accepted |
+| [ADR-032](#adr-032-recover-from-an-interrupted-run-automatically) | Recover from an interrupted run automatically | Accepted |
 
 ---
 
@@ -497,3 +498,18 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
     for one user. If such a tree-sitter-cli has another version, the pinned one is installed next to it. The session's
     PATH has the machine entries first, so the pinned one is found.
   - A release that adds a package must check that it offers a machine-wide install.
+
+## ADR-032: Recover from an interrupted run automatically
+
+- **Status:** Accepted (2026-11-25; recorded 2026-12-27). Decided in issue #13.
+- **Context:** FR-63 first said to stop when the newest backup belongs to a run that never finished, and to explain how
+  to restore it. Nothing recorded that the user had dealt with it, so every later run would have stopped again.
+- **Decision:**
+  - The next run recovers by itself. It reports the interrupted run, asks for approval as in FR-33, keeps the partial
+    state in a new backup folder, restores the configuration, the plugin data, and the previous Neovim version with the
+    same logic as rollback, marks the backup resolved, and continues with the normal run.
+  - Without approval the run stops with exit code 3 and changes nothing. If the recovery fails, it exits 2.
+  - There is no new parameter. Details are in ROLLBACK.md.
+- **Consequences:** Users never restore by hand or edit a manifest after an interruption. A completed recovery is kept
+  when a later step of the run fails, so exit code 1 allows for it (NFR-09). Rejected: stopping until the user runs
+  `Restore-ConfigurationBackup`; an `-AcknowledgeInterruptedRun` switch.

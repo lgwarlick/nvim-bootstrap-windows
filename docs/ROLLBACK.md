@@ -2,18 +2,20 @@
 
 How the bootstrapper protects the user's existing Neovim setup and restores it when a run fails.
 
-Requirements: FR-32, FR-33, FR-60, FR-61, FR-62, FR-80. Decisions: ADR-028 (scope and method), ADR-016 (location).
+Requirements: FR-32, FR-33, FR-60, FR-61, FR-62, FR-63, FR-80. Decisions: ADR-028 (scope and method), ADR-016
+(location), ADR-032 (interrupted runs).
 Where these steps sit in the run: [ARCHITECTURE.md](ARCHITECTURE.md#execution-flow).
 
 ## Guarantees
 
 1. Nothing is overwritten until it has been backed up, the backup verified, and approval given.
 2. Nothing is deleted. Replaced files are moved into a backup; files from a failed run are moved into that
-   backup's `failed\` folder, never discarded. The one exception: after a failed backup is moved back and verified,
-   its folder, then holding only `manifest.json` and empty folders, is removed (ADR-028).
+   backup's `failed\` folder, and files from an interrupted run into a recovery folder, never discarded. The one
+   exception: after a failed backup is moved back and verified, its folder, then holding only `manifest.json` and
+   empty folders, is removed (ADR-028).
 3. Backups are never deleted automatically (FR-62).
-4. Neovim and shared dependencies are never uninstalled, with one exception: during rollback, if Neovim cannot be
-   downgraded in place, the newer Neovim is uninstalled immediately before reinstalling the previous version
+4. Neovim and shared dependencies are never uninstalled, with one exception: during rollback or recovery, if Neovim
+   cannot be downgraded in place, the newer Neovim is uninstalled immediately before reinstalling the previous version
    (ADR-028).
 5. Restoring is idempotent: running a restore again with the same backup produces the same result.
 
@@ -47,14 +49,15 @@ Live locations come from Neovim's `stdpath()` (ARCHITECTURE.md, Path resolution)
 ```text
 %LOCALAPPDATA%\nvim-bootstrap\
 ├── backups\
-│   └── 2026-11-25T14-03-07\          one folder per backup (local time, sortable, no ':' characters)
-│       ├── manifest.json
-│       ├── config\                   former stdpath('config')
-│       ├── data\
-│       │   ├── lazy\
-│       │   ├── mason\
-│       │   └── site\parser\, site\queries\
-│       └── failed\                   only if a restore happened: the failed run's files, kept for diagnosis
+│   ├── 2026-11-25T14-03-07\          one folder per backup (local time, sortable, no ':' characters)
+│   │   ├── manifest.json
+│   │   ├── config\                   former stdpath('config')
+│   │   ├── data\
+│   │   │   ├── lazy\
+│   │   │   ├── mason\
+│   │   │   └── site\parser\, site\queries\
+│   │   └── failed\                   only if a restore happened: the failed run's files, kept for diagnosis
+│   └── 2026-11-26T09-10-11-recovery\ only after an interrupted run: the partial state it left (FR-63)
 └── logs\
     └── 2026-11-25T14-03-07.log       run log for the same run (FR-80)
 ```
@@ -69,8 +72,9 @@ Live locations come from Neovim's `stdpath()` (ARCHITECTURE.md, Path resolution)
 | `previousNeovimVersion` | Neovim version found before the run, or `null` if none was installed |
 | `items` | One entry per backed-up item: name, original path, whether it existed, file list |
 | `files` (per item) | Relative path and size of every file; SHA-256 hash for configuration files |
-| `status` | `created` → `verified` → (`restored` if a rollback used it) |
-| `runCompleted` | Timestamp set when the run that made this backup finishes (success or completed rollback); absent if the run was interrupted (FR-63) |
+| `status` | `created` → `verified` → (`restored` if a rollback or a recovery used it) |
+| `runCompleted` | Timestamp set when the run that made this backup finishes (success or completed rollback); absent if the run was interrupted or its rollback failed (FR-63) |
+| `resolvedAt` | Timestamp set when a later run recovered from the interrupted run; absent otherwise (FR-63) |
 
 ## How backup works
 
@@ -114,9 +118,43 @@ steps 2–5.
 If any restore step fails, the run stops with **exit code 2**, prints the backup and log paths, and leaves both
 untouched for manual recovery.
 
+## Recovery from an interrupted run (FR-63)
+
+A run that is stopped partway (Ctrl+C, power loss) cannot roll back. The next run recovers from it (ADR-032); the user
+does not restore by hand or edit a manifest.
+
+**Detection (step 0).** Look at the newest folder in `backups\`, leaving out folders whose name ends in `-recovery`.
+Its run was interrupted if its manifest has neither `runCompleted` nor `resolvedAt`. This includes a run whose
+rollback failed (exit code 2).
+
+**Approval (step 0).** Report the interrupted run and its backup path, and ask, or accept `-Force` (FR-33). Without
+approval, stop with exit code 3 and change nothing. All other checks of step 0 come before the recovery starts,
+including that Neovim is closed (FR-34) and that WinGet offers the versions to install.
+
+**Recovery (after step 0).**
+
+1. **Keep the partial state.** Move what the interrupted run left in each live location into a new folder,
+   `backups\<timestamp>-recovery`, with its own manifest. `<timestamp>` is the start of the current run.
+2. **Restore** the interrupted run's backup as in "How restore works", steps 2-4: copy back, verify, and reinstall
+   `previousNeovimVersion` if the installed version differs.
+3. **Mark it resolved:** set `resolvedAt` and `status: restored` in the interrupted run's manifest. From then on it no
+   longer counts as interrupted.
+4. **Continue** with step 1 in the same run. That run makes its own backup before it replaces anything.
+
+**Interrupted during the backup itself** (`status: created`): each item is moved in one step, so it is whole and in
+one place. An item that is not in the backup folder was never moved: its live folder is the user's original, and both
+steps 1 and 2 leave it where it is.
+
+**Interrupted during the recovery:** the backup is not marked resolved, so the next run recovers again from the same
+backup. The `-recovery` folder of the first attempt is kept and never restored from.
+
+If a recovery step fails, the run stops with **exit code 2** and prints the paths of both folders and the log. Nothing
+is deleted.
+
 ## Manual recovery
 
-For exit code 2, or to return to an earlier state at any time:
+The next run recovers by itself from a run that ended with exit code 2 or was interrupted (see above). These steps are
+for when that also fails, or to return to an earlier state at any time:
 
 1. Close all Neovim instances.
 2. Find the backup: the run log printed its path; otherwise use the newest folder in

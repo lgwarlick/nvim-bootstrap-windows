@@ -35,6 +35,8 @@ A major release also links to its section in [docs/UPGRADING.md](docs/UPGRADING.
   in step 7. A rerun with Neovim open exits 3 instead of reporting no changes (FR-70).
 - If Neovim is opened while a run is in progress, an interactive run now waits for the user to close it, both before
   the first write and before rollback, instead of failing. Unattended runs still fail (ADR-025 supersedes ADR-024).
+- A run that finds an earlier interrupted run now recovers from it after approval and continues, instead of stopping
+  and explaining how to restore (FR-63, ADR-032).
 
 ### Pins
 

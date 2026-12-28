@@ -77,7 +77,9 @@ and the one-responsibility-per-function rule.
 bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
   │
   0. Preflight (changes nothing; every check and approval that does not depend on an install)
-  │    elevated? x64? WinGet present? manifest valid? previous run interrupted (FR-63)?
+  │    elevated? x64? WinGet present? manifest valid?
+  │    previous run interrupted? → approval to recover from it (FR-63); the checks below then judge the
+  │           configuration, plugin data, and Neovim version that the recovery restores
   │    shared dependencies (Tier B): detect each; any below minimum? (FR-22)
   │    Neovim: on PATH but not installed by WinGet? (FR-13); record current version;
   │            newer than pinned → approved by prompt or -AllowNeovimDowngrade? (FR-12)
@@ -89,6 +91,9 @@ bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
   │           live folder on a different drive from the backup folder?
   │           approval (FR-33)?
   │    Neovim running? (FR-34, every run) ───────────────────────────────── any fails ──► stop, exit 3
+  │
+  │  Recovery, only after an interrupted run ─ keep the partial state, restore the backup and the previous
+  │                                            Neovim, mark the backup resolved (ROLLBACK.md)
   │
   1. Shared dependencies (Tier B) ─ install tested version of each missing one; refresh session PATH
   2. Neovim (Tier A) ─ install pinned version if absent, older, or newer and approved in step 0
@@ -112,11 +117,15 @@ bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
 | Failed in step | What is restored | Exit code |
 |---|---|---|
 | 0 (any check fails, or an approval is declined or not given) | Nothing changed | 3 |
+| Recovery from an interrupted run | Nothing further; the partial state and the interrupted run's backup are both kept | 2 |
 | 1 | Tier B installs are kept (never uninstalled) and listed in the summary; nothing else changed | 1 |
 | 2–3 | Previous Neovim version reinstalled if step 2 changed it (FR-61); Tier B installs kept | 1, or 2 if restore fails |
 | 5 (Neovim started after step 0 and not closed: cancelled, or unattended run) | Nothing moved; previous Neovim reinstalled if changed; Tier B installs kept | 1, or 2 if restore fails |
 | 5 (backup failed or not verified) | Moved items moved back and verified; nothing deployed | 1, or 2 if moving back fails |
 | 6–8 | Configuration and plugin data restored from backup (FR-60); previous Neovim reinstalled if changed | 1, or 2 if restore fails |
+
+A completed recovery from an interrupted run is kept when a later step fails; that step's rollback returns to the
+recovered state (ADR-032).
 
 Before rollback moves, copies, or reinstalls anything, it checks that Neovim is closed (FR-34). An interactive run
 asks the user to close it and waits; a cancel or an unattended run stops with exit 2 before rollback touches
@@ -127,8 +136,8 @@ anything (ADR-025).
 | Code | Meaning |
 |---|---|
 | 0 | Success, including "nothing to change" and `-WhatIf` runs |
-| 1 | Failed; nothing was changed, or every change was rolled back successfully. Shared (Tier B) dependencies installed earlier in the run are kept (ADR-028) and listed in the summary |
-| 2 | Failed **and** rollback failed; manual recovery needed (see ROLLBACK.md) |
+| 1 | Failed; nothing was changed, or every change was rolled back successfully. Shared (Tier B) dependencies installed earlier in the run are kept (ADR-028) and listed in the summary, and a completed recovery from an earlier run is kept (ADR-032) |
+| 2 | Failed **and** rollback failed, or recovery from an interrupted run failed; manual recovery needed (see ROLLBACK.md) |
 | 3 | Stopped before changing anything: unmet precondition or approval not given |
 
 ## Key mechanisms
@@ -156,6 +165,8 @@ anything (ADR-025).
   `-Force` is given.
 - The approval is asked in step 0, before anything is installed. In a non-interactive session without `-Force`, the
   run stops in step 0 with exit code 3.
+- Recovering from an interrupted run (FR-63) is approved the same way, also in step 0: a prompt, or `-Force`. It
+  is a separate prompt: accepting one does not accept the other. A `-WhatIf` run asks neither; it reports the recovery and changes nothing.
 - Installing an older pinned Neovim over a newer one (FR-12) has its own approval: the prompt, or
   `-AllowNeovimDowngrade` for unattended runs. `-Force` does not approve it. Without either, the run stops in step 0
   with exit code 3. A `-WhatIf` run does not ask this prompt: it reports that the downgrade would need approval and
