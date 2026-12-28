@@ -1,6 +1,6 @@
 #Requires -Version 5.1
-# Helpers shared by the test suites: importing the module under test, the sandbox with its isolation guard, and mock
-# output built from tests/Fixtures.
+# Helpers shared by the test suites: importing the module under test, the sandbox with its isolation guard, mock
+# output built from tests/Fixtures, and snapshots that prove no file was lost.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -276,5 +276,84 @@ function Get-SampleReleaseManifest {
     }
 }
 
+function Get-FileSnapshot {
+    <#
+    .SYNOPSIS
+        Returns the Path and SHA-256 Hash of every file under the given folders, sorted by path. A folder that does not
+        exist has no files.
+
+    .PARAMETER Path
+        The folders.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string[]] $Path
+    )
+
+    foreach ($folder in $Path) {
+        if (Test-Path -LiteralPath $folder) {
+            Get-ChildItem -LiteralPath $folder -Recurse -Force -File | Sort-Object -Property FullName | ForEach-Object {
+                [pscustomobject] @{
+                    Path = $_.FullName
+                    Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+                }
+            }
+        }
+    }
+}
+
+function Get-LostFile {
+    <#
+    .SYNOPSIS
+        Returns the path of every file in a snapshot that no longer exists with the same content, neither where it was
+        nor at its place in a backup (NFR-04). Returns nothing when no file was lost.
+
+    .PARAMETER Snapshot
+        The files before the run (Get-FileSnapshot of the configuration and data folders).
+
+    .PARAMETER ConfigPath
+        The live configuration folder: config in a backup.
+
+    .PARAMETER DataPath
+        The live data folder: data in a backup.
+
+    .PARAMETER BackupRoot
+        The folder that holds the backups.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Snapshot,
+        [Parameter(Mandatory)] [string] $ConfigPath,
+        [Parameter(Mandatory)] [string] $DataPath,
+        [Parameter(Mandatory)] [string] $BackupRoot
+    )
+
+    $backups = @()
+    if (Test-Path -LiteralPath $BackupRoot) {
+        $backups = @(Get-ChildItem -LiteralPath $BackupRoot -Directory | ForEach-Object { $_.FullName })
+    }
+    foreach ($file in $Snapshot) {
+        $relative = $null
+        foreach ($root in @{ Live = $ConfigPath; Name = 'config' }, @{ Live = $DataPath; Name = 'data' }) {
+            if ($file.Path.StartsWith("$($root.Live)\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                $relative = $root.Name + $file.Path.Substring($root.Live.Length)
+            }
+        }
+        if (-not $relative) {
+            throw "$($file.Path) is in neither the configuration nor the data folder."
+        }
+        $candidates = @($file.Path) + @($backups | ForEach-Object { Join-Path $_ $relative })
+        $found = @($candidates | Where-Object {
+                (Test-Path -LiteralPath $_ -PathType Leaf) -and
+                (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash -eq $file.Hash
+            })
+        if ($found.Count -eq 0) {
+            $file.Path
+        }
+    }
+}
+
 Export-ModuleMember -Function Import-ModuleUnderTest, Assert-TestSandbox, Enter-TestSandbox, Exit-TestSandbox,
-    Get-FixtureOutput, Add-StoreAliasStub, Get-SampleReleaseManifest
+    Get-FixtureOutput, Add-StoreAliasStub, Get-SampleReleaseManifest, Get-FileSnapshot, Get-LostFile
