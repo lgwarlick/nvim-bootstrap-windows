@@ -91,7 +91,7 @@ bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
   │           or computed from the environment if Neovim is not installed (ADR-023)
   │    Smart App Control on, and a parser to build? → warn; continue, or stop to turn it off first (FR-51)
   │    configuration identical to release? if not, and an existing configuration or plugin data exists:
-  │           live folder on a different drive from the backup folder?
+  │           live folder, existing or not yet created, on a different drive from the backup folder?
   │           approval (FR-33)?
   │    Neovim running? (FR-34, every run) ───────────────────────────────── any fails ──► stop, exit 3
   │

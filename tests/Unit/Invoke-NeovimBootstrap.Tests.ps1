@@ -460,6 +460,29 @@ Describe 'Invoke-NeovimBootstrap' {
             Assert-NothingInstalled
         }
 
+        It 'exits 3 when a folder that does not exist yet would be on another drive than the backups (FR-60)' {
+            # Only plugin data exists; the run would create the configuration on the other drive, and a rollback could
+            # not move it into the backup.
+            Add-UserFile -Folder $lazyPath
+            Mock -ModuleName NeovimBootstrap Test-SameVolume { $Path -ne $script:neovimPaths.Config }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 3
+            $result.Message | Should -BeLike "*different drive*$configPath*"
+            $result.Message | Should -Not -BeLike "*$lazyPath*"
+            Assert-NothingInstalled
+        }
+
+        It 'accepts folders on another drive than the backups when no backup is needed' {
+            Mock -ModuleName NeovimBootstrap Test-SameVolume { $false }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $result.ExitCode | Should -Be 0
+            $result.BackupNeeded | Should -BeFalse
+        }
+
         It 'exits 3 before any install when Neovim is running, <Case> (FR-34)' -ForEach @(
             @{ Case = 'with a configuration to replace'; Current = $false }
             @{ Case = 'even when nothing would change'; Current = $true }
