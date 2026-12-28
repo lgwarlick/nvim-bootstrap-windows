@@ -56,7 +56,8 @@ Each runs headless Neovim through `Invoke-NeovimHeadless` with an explicit timeo
   present.
 - `Install-MasonTools`: install every tool in `pins.lua` at its pinned version; verify each installed version.
 - `Install-TreeSitterParsers`: install the parsers in `pins.lua`; verify each parser library exists. A parser that
-  Smart App Control blocks is reported and does not fail the run (FR-50, ADR-030).
+  Smart App Control blocks is reported and does not fail the run (FR-50, ADR-030). Each build uses a new, empty cache
+  folder (COMPATIBILITY.md, known issue 8).
 - Step 0: if Smart App Control is on and the run would build a parser, warn and let the user continue or stop (FR-51).
 - **Repair mode:** if the configuration is current but plugin data is missing or incomplete, install only what is
   missing (ROLLBACK.md, When a backup is made). FR-34 applies: a running Neovim stops the run in step 0, and the

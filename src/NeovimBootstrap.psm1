@@ -1917,6 +1917,10 @@ function Install-TreeSitterParsers {
         tree-sitter-cli does not find Zig by itself, so CC names zig-cc.cmd for this one start (ADR-014;
         COMPATIBILITY.md, known issue 6). The user's own CC is put back afterwards.
 
+        XDG_CACHE_HOME names a new, empty folder for the same start. nvim-treesitter always builds a parser in the same
+        folder of Neovim's cache, and cannot replace it when an earlier build left files there whose paths pass 260
+        characters (COMPATIBILITY.md, known issue 8). The new folder is not deleted afterwards (ADR-028).
+
         A parser that Smart App Control blocks is not a failure (FR-50, ADR-030): it is reported with a warning, the
         status is Incomplete, and the next run tries it again. Every other missing parser is a failure.
 
@@ -1957,12 +1961,21 @@ function Install-TreeSitterParsers {
     $command = "+lua require('nvim-treesitter').install({{ '{0}' }}, {{ force = true }}):wait({1})" -f
         ($outdated -join "', '"), (($TimeoutSeconds - 5) * 1000)
     $originalCompiler = $env:CC
+    $originalCache = $env:XDG_CACHE_HOME
+    $cacheRoot = if ($originalCache) { $originalCache } else { [System.IO.Path]::GetTempPath() }
+    # The name is short because a longer one makes more of the parsers' files pass 260 characters.
+    do {
+        $cache = Join-Path $cacheRoot ('nvb-{0:x4}' -f (Get-Random -Maximum 0x10000))
+    } while (Test-Path -LiteralPath $cache)
+    New-Item -ItemType Directory -Path $cache | Out-Null
     $env:CC = Join-Path $PSScriptRoot 'zig-cc.cmd'
+    $env:XDG_CACHE_HOME = $cache
     try {
         $run = Invoke-NeovimInstall -ArgumentList $command, '+qa!' -TimeoutSeconds $TimeoutSeconds
     }
     finally {
         $env:CC = $originalCompiler
+        $env:XDG_CACHE_HOME = $originalCache
     }
 
     $outdated = @(Get-OutdatedParser -DataPath $DataPath -PinPath $PinPath)

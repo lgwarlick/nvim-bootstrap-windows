@@ -100,7 +100,8 @@ return {
         $onStart = { Write-AllCurrent }
         Mock -ModuleName NeovimBootstrap Invoke-NeovimHeadless {
             $starts.Add([pscustomobject] @{ Arguments = $ArgumentList; Install = $env:NVIM_BOOTSTRAP_INSTALL
-                    Compiler = $env:CC; Timeout = $TimeoutSeconds })
+                    Compiler = $env:CC; Timeout = $TimeoutSeconds; Cache = $env:XDG_CACHE_HOME
+                    CacheItems = @(Get-ChildItem -LiteralPath $env:XDG_CACHE_HOME -Force) })
             . $onStart
             [pscustomobject] @{ Output = @(); ErrorOutput = $errorOutput; ExitCode = 0 }
         }
@@ -135,6 +136,44 @@ return {
         $env:NVIM_BOOTSTRAP_INSTALL | Should -BeNullOrEmpty
     }
 
+    It 'gives each build a new, empty cache folder with a short name, and keeps the earlier ones (#151)' {
+        $userCache = $env:XDG_CACHE_HOME
+        Write-TestFile (Join-Path $userCache 'nvim\tree-sitter-yaml\left.over') 'leftover'
+
+        Invoke-Install | Out-Null
+        Write-TestFile (Join-Path $starts[0].Cache 'nvim\tree-sitter-yaml\left.over') 'leftover'
+        Remove-Item (Join-Path $site 'parser\yaml.so')
+        Invoke-Install | Out-Null
+
+        $starts.Count | Should -Be 2
+        $starts[1].Cache | Should -Not -Be $starts[0].Cache
+        foreach ($start in $starts) {
+            Split-Path -Parent $start.Cache | Should -Be $userCache
+            # Longer names make more of the parsers' files pass 260 characters.
+            Split-Path -Leaf $start.Cache | Should -Match '^nvb-[0-9a-f]{4}$'
+            $start.CacheItems.Count | Should -Be 0
+        }
+        Join-Path $starts[0].Cache 'nvim\tree-sitter-yaml\left.over' | Should -Exist
+        Join-Path $userCache 'nvim\tree-sitter-yaml\left.over' | Should -Exist
+        $env:XDG_CACHE_HOME | Should -Be $userCache
+    }
+
+    It 'uses the temporary folder when the user has no XDG_CACHE_HOME, and leaves it unset (#151)' {
+        # New-Item is mocked, so that nothing is created outside the sandbox.
+        Mock -ModuleName NeovimBootstrap New-Item { }
+        Mock -ModuleName NeovimBootstrap Invoke-NeovimHeadless {
+            $starts.Add([pscustomobject] @{ Cache = $env:XDG_CACHE_HOME })
+            Write-AllCurrent
+            [pscustomobject] @{ Output = @(); ErrorOutput = @(); ExitCode = 0 }
+        }
+        $env:XDG_CACHE_HOME = $null
+
+        Invoke-Install | Out-Null
+
+        Split-Path -Parent $starts[0].Cache | Should -Be ([System.IO.Path]::GetTempPath().TrimEnd('\'))
+        $env:XDG_CACHE_HOME | Should -BeNullOrEmpty
+    }
+
     It 'starts no Neovim when everything is current (FR-70)' {
         Write-AllCurrent
 
@@ -143,6 +182,7 @@ return {
         $result.Status | Should -Be 'Unchanged'
         $result.Parsers | Should -BeNullOrEmpty
         $starts.Count | Should -Be 0
+        Get-ChildItem -LiteralPath $env:XDG_CACHE_HOME | Should -BeNullOrEmpty
     }
 
     It 'repairs only a parser that has <Case>' -ForEach @(
@@ -170,8 +210,10 @@ return {
             @{ Case = 'runs too long'; Message = 'nvim.exe did not finish within 5 seconds and was stopped.' }
         ) {
             $onStart = { throw $Message }
+            $userCache = $env:XDG_CACHE_HOME
 
             { Invoke-Install } | Should -Throw "*$Message*"
+            $env:XDG_CACHE_HOME | Should -Be $userCache
             $env:NVIM_BOOTSTRAP_INSTALL | Should -BeNullOrEmpty
             $env:CC | Should -Be 'the user''s compiler'
         }
