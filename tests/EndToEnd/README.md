@@ -24,9 +24,15 @@ tests\EndToEnd\Invoke-EndToEndTest.ps1 -Scenario WhatIf -WhatIf    # only say wh
 The sandbox opens in a window, works without input, and shuts down when the scenario ends. Exit codes: 0 the scenario
 passed, 1 it failed, 2 it could not run or gave no result in time.
 
+A scenario that installs takes about 40 minutes on the reference test device, and `Upgrade` longer: some installers are
+very slow in the sandbox. `-TimeoutMinutes` sets how long to wait (120 by default).
+
 | Scenario | What it shows |
 |---|---|
 | `WhatIf` | The harness works, and a `-WhatIf` run on a clean machine exits 0 and changes nothing |
+| `FreshInstall` | A clean machine gets every program for the whole machine, the configuration, and the plugin data; a rerun changes nothing |
+| `ExistingConfiguration` | Without approval, a run exits 3 and changes nothing; with `-Force`, the user's files are backed up and the release is installed |
+| `Upgrade` | The current release replaces an earlier one that was really installed (`tests/Fixtures/PreviousRelease.psd1`); a rerun changes nothing |
 
 ## Results
 
@@ -35,7 +41,7 @@ Each run has its own folder, `TestResults\EndToEnd\<time>-<scenario>`, which Git
 | File | Contents |
 |---|---|
 | `result.json` | Whether the scenario passed, the problems, the exit code, and the Windows and WinGet versions |
-| `bootstrap.txt`, `bootstrap-errors.txt` | The output of the bootstrapper |
+| `<run>.txt`, `<run>-errors.txt` | The output of each run of the bootstrapper, such as `1-install.txt` |
 | `logs\` | The bootstrapper's run logs. A `-WhatIf` run writes none |
 | `setup.log` | What happened in the sandbox before and after the scenario |
 | `sandbox.wsb` | The Windows Sandbox configuration of the run |
