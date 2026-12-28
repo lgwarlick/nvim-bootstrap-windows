@@ -51,7 +51,7 @@ Describe 'The guard against running on the host' {
     # This test itself runs outside Windows Sandbox.
     It 'stops <Command> outside Windows Sandbox, before it does anything' -ForEach @(
         @{ Command = 'Install-WinGetPackage'; Arguments = @{ CachePath = 'X:\cache' }; Uses = 'Add-AppxPackage' }
-        @{ Command = 'Invoke-Bootstrapper'; Arguments = @{ RepositoryPath = 'X:\repo'; ResultPath = 'X:\results' }; Uses = 'Start-Process' }
+        @{ Command = 'Invoke-Bootstrapper'; Arguments = @{ SourcePath = 'X:\src'; ResultPath = 'X:\results' }; Uses = 'Start-Process' }
         @{ Command = 'Stop-Sandbox'; Arguments = @{}; Uses = 'Stop-Computer' }
     ) {
         Mock -ModuleName EndToEnd $Uses { }
@@ -99,6 +99,67 @@ Describe 'Test-SandboxOpen and Wait-SandboxClosed' {
     It 'gives up after the timeout' {
         $script:processes += 'WindowsSandboxRemoteSession'
         Wait-SandboxClosed -TimeoutSeconds 0 | Should -BeFalse
+    }
+}
+
+Describe 'Invoke-Bootstrapper' {
+    It 'runs without prompts, with the PATH of a new session, and returns the exit code and the output' {
+        $results = Join-Path $TestDrive 'bootstrapper'
+        New-Item -ItemType Directory -Path $results | Out-Null
+        Mock -ModuleName EndToEnd Assert-Sandbox { }
+        Mock -ModuleName EndToEnd Get-StoredPath { 'X:\stored' }
+        Mock -ModuleName EndToEnd Start-Process {
+            $script:started = @{ Arguments = $ArgumentList -join ' '; Path = $env:PATH }
+            [System.IO.File]::WriteAllText($RedirectStandardOutput, 'the output')
+            [System.IO.File]::WriteAllText($RedirectStandardError, '')
+            [pscustomobject] @{ Handle = 1; ExitCode = 3 } |
+                Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { $true } -PassThru
+        }
+        $path = $env:PATH
+
+        $run = Invoke-Bootstrapper -SourcePath 'X:\src' -ResultPath $results -Name 'first' -ArgumentList '-Force'
+
+        $run.ExitCode | Should -Be 3
+        $run.Output | Should -Be 'the output'
+        "$results\first.txt" | Should -Exist
+        $started.Arguments | Should -BeLike '*-NonInteractive*-File X:\src\bootstrap.ps1 -Force'
+        $started.Path | Should -Be 'X:\stored'
+        $env:PATH | Should -Be $path
+    }
+}
+
+Describe 'Get-MachineCommand' {
+    BeforeAll {
+        $folder = Join-Path $TestDrive 'machine'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        [System.IO.File]::WriteAllText("$folder\tool.exe", '')
+    }
+
+    It 'finds a program on the PATH of the machine' {
+        Mock -ModuleName EndToEnd Get-StoredPath { "X:\none;$folder\" } -ParameterFilter { $Scope -eq 'Machine' }
+        Get-MachineCommand -Name 'tool' | Should -Be "$folder\tool.exe"
+    }
+
+    It 'returns nothing for a program that only the user has' {
+        Mock -ModuleName EndToEnd Get-StoredPath { '' } -ParameterFilter { $Scope -eq 'Machine' }
+        Mock -ModuleName EndToEnd Get-StoredPath { $folder } -ParameterFilter { $Scope -ne 'Machine' }
+        Get-MachineCommand -Name 'tool' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Get-InstallProblem' {
+    It 'names every part of the release that is missing' {
+        $source = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src'
+        Mock -ModuleName EndToEnd Get-MachineCommand { }
+
+        $problems = @(Get-InstallProblem -SourcePath $source -LocalAppData (Join-Path $TestDrive 'empty'))
+
+        foreach ($name in 'nvim', 'tree-sitter', 'git', 'node', 'python', 'terraform', 'zig') {
+            $problems | Should -Contain "$name is not on the PATH of the machine."
+        }
+        foreach ($part in 'init.lua', 'gitsigns.nvim', 'prettier', 'yaml') {
+            @($problems | Where-Object { $_ -like "*$part*" }).Count | Should -BeGreaterThan 0 -Because $part
+        }
     }
 }
 

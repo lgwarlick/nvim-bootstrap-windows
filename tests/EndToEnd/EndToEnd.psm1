@@ -296,14 +296,50 @@ function Install-WinGetPackage {
     return $version
 }
 
+function Get-StoredPath {
+    # Returns the PATH that Windows stores for the machine, or for the machine and the user, as a new session gets it.
+    param([Parameter(Mandatory)] [ValidateSet('Machine', 'Session')] [string] $Scope)
+
+    $path = [string] [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    if ($Scope -eq 'Session') {
+        $path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    }
+    return $path
+}
+
+function Get-MachineCommand {
+    <#
+    .SYNOPSIS
+        Returns the full path of a program that every user of the machine finds on PATH (ADR-031), or nothing.
+
+    .PARAMETER Name
+        The program, without .exe.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Name
+    )
+
+    foreach ($folder in (Get-StoredPath -Scope Machine).Split(';')) {
+        if ($folder.Trim()) {
+            # Not Join-Path, which fails for a drive that does not exist.
+            $path = [System.IO.Path]::Combine($folder.Trim(), "$Name.exe")
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                return $path
+            }
+        }
+    }
+}
+
 function Invoke-Bootstrapper {
     <#
     .SYNOPSIS
-        Runs bootstrap.ps1 in a new Windows PowerShell in the sandbox. Returns its ExitCode and Output, and saves the
-        output in the result folder.
+        Runs bootstrap.ps1 in the sandbox as a new session would, without prompts. Returns its ExitCode and Output, and
+        saves the output in the result folder.
 
-    .PARAMETER RepositoryPath
-        The repository.
+    .PARAMETER SourcePath
+        The folder of bootstrap.ps1: src in the repository, or another release.
 
     .PARAMETER ResultPath
         The result folder.
@@ -320,7 +356,7 @@ function Invoke-Bootstrapper {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
-        [Parameter(Mandatory)] [string] $RepositoryPath,
+        [Parameter(Mandatory)] [string] $SourcePath,
         [Parameter(Mandatory)] [string] $ResultPath,
         [string[]] $ArgumentList = @(),
         [string] $Name = 'bootstrap',
@@ -330,9 +366,19 @@ function Invoke-Bootstrapper {
     Assert-Sandbox
     $output = Join-Path $ResultPath "$Name.txt"
     $errorOutput = Join-Path $ResultPath "$Name-errors.txt"
-    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$RepositoryPath\src\bootstrap.ps1") + $ArgumentList
-    $process = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -PassThru -WindowStyle Hidden `
-        -RedirectStandardOutput $output -RedirectStandardError $errorOutput
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$SourcePath\bootstrap.ps1") +
+        $ArgumentList
+    $savedPath = $env:PATH
+    try {
+        # The new process inherits this PATH. Without it, a run would not find what an earlier one installed.
+        $env:PATH = Get-StoredPath -Scope Session
+        $process = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+            -ArgumentList $arguments -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput $output -RedirectStandardError $errorOutput
+    }
+    finally {
+        $env:PATH = $savedPath
+    }
     # Without reading Handle first, ExitCode is empty after the process ends.
     [void] $process.Handle
     if (-not $process.WaitForExit($TimeoutMinutes * 60000)) {
@@ -342,6 +388,114 @@ function Invoke-Bootstrapper {
     [pscustomobject] @{
         ExitCode = $process.ExitCode
         Output   = [System.IO.File]::ReadAllText($output) + [System.IO.File]::ReadAllText($errorOutput)
+    }
+}
+
+function Get-RunProblem {
+    <#
+    .SYNOPSIS
+        Returns a text for each way in which a run differs from what is expected, or nothing.
+
+    .PARAMETER Run
+        The result of Invoke-Bootstrapper.
+
+    .PARAMETER Name
+        What to call the run.
+
+    .PARAMETER ExitCode
+        The expected exit code.
+
+    .PARAMETER Match
+        Regular expressions that the output must match.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Run,
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [int] $ExitCode,
+        [string[]] $Match = @()
+    )
+
+    if ($Run.ExitCode -ne $ExitCode) {
+        "The $Name exited with code $($Run.ExitCode), not $ExitCode."
+    }
+    foreach ($pattern in $Match) {
+        if ($Run.Output -notmatch $pattern) { "The output of the $Name does not match '$pattern'." }
+    }
+}
+
+function Get-InstallProblem {
+    <#
+    .SYNOPSIS
+        Returns a text for each part of a release that is missing or at another version, or nothing. Looks at the
+        programs and files themselves, without the bootstrapper's own checks.
+
+    .PARAMETER SourcePath
+        The release: the folder of ReleaseManifest.psd1.
+
+    .PARAMETER LocalAppData
+        The folder that holds nvim and nvim-data.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $SourcePath,
+        [string] $LocalAppData = $env:LOCALAPPDATA
+    )
+
+    # Programs, installed for the whole machine (ADR-031).
+    $release = Import-PowerShellDataFile -LiteralPath (Join-Path $SourcePath 'ReleaseManifest.psd1')
+    $programs = [ordered] @{ nvim = $release.Neovim.Version; 'tree-sitter' = $release.TreeSitterCli.Version }
+    foreach ($dependency in $release.Dependencies) { $programs[$dependency.Command] = $dependency.TestedVersion }
+    foreach ($name in $programs.Keys) {
+        $path = Get-MachineCommand -Name $name
+        if (-not $path) {
+            "$name is not on the PATH of the machine."
+            continue
+        }
+        if ($path.StartsWith("$env:USERPROFILE\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            "$name is in the user profile: $path."
+        }
+        $argument = if ($name -eq 'zig') { 'version' } else { '--version' }
+        $version = @(& $path $argument) -join ' '
+        if ($version -notmatch "(?<![\d.])$([regex]::Escape($programs[$name]))(?!\d)") {
+            "$path reports '$version', not $($programs[$name])."
+        }
+    }
+
+    # Configuration, byte for byte.
+    $source = (Get-Item -LiteralPath (Join-Path $SourcePath 'config')).FullName
+    foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File) {
+        $relative = $file.FullName.Substring($source.Length + 1)
+        $live = Join-Path $LocalAppData "nvim\$relative"
+        if (-not (Test-Path -LiteralPath $live) -or
+            (Get-FileHash -LiteralPath $live).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+            "The configuration file $relative is missing or different."
+        }
+    }
+
+    # Plugins, Mason tools, and parsers.
+    $data = Join-Path $LocalAppData 'nvim-data'
+    $git = Get-MachineCommand -Name 'git'
+    $lock = [System.IO.File]::ReadAllText("$source\lazy-lock.json") | ConvertFrom-Json
+    foreach ($plugin in $lock.PSObject.Properties) {
+        $folder = "$data\lazy\$($plugin.Name)\.git"
+        $commit = if ($git -and (Test-Path -LiteralPath $folder)) { & $git --git-dir $folder rev-parse HEAD }
+        if ($commit -ne $plugin.Value.commit) { "The plugin $($plugin.Name) is at '$commit', not $($plugin.Value.commit)." }
+    }
+    $pins = [System.IO.File]::ReadAllText("$source\lua\config\pins.lua")
+    foreach ($match in [regex]::Matches($pins, "(?m)^\s*\['([^']+)'\] = '([^']+)',")) {
+        $name = $match.Groups[1].Value
+        $version = $match.Groups[2].Value
+        $receipt = "$data\mason\packages\$name\mason-receipt.json"
+        if (-not (Test-Path -LiteralPath $receipt) -or -not [System.IO.File]::ReadAllText($receipt).Contains("@$version")) {
+            "The Mason tool $name is not installed at $version."
+        }
+    }
+    foreach ($match in [regex]::Matches($pins, "(?m)^\s*'([^']+)',")) {
+        $name = $match.Groups[1].Value
+        if (-not (Test-Path -LiteralPath "$data\site\parser\$name.so")) { "The parser $name is missing." }
     }
 }
 
@@ -386,4 +540,5 @@ function Stop-Sandbox {
 }
 
 Export-ModuleMember -Function Get-SandboxFolder, Get-ScenarioPath, New-SandboxConfiguration, Save-WinGetPackage,
-    Test-SandboxOpen, Wait-SandboxClosed, Wait-SandboxResult, Assert-Sandbox, Install-WinGetPackage, Invoke-Bootstrapper, Write-SandboxResult, Stop-Sandbox
+    Test-SandboxOpen, Wait-SandboxClosed, Wait-SandboxResult, Assert-Sandbox, Install-WinGetPackage, Get-MachineCommand,
+    Invoke-Bootstrapper, Get-RunProblem, Get-InstallProblem, Write-SandboxResult, Stop-Sandbox

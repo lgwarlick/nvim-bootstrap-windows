@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory)] [string] $ResultPath
 )
 
-$run = Invoke-Bootstrapper -RepositoryPath $RepositoryPath -ResultPath $ResultPath -ArgumentList '-WhatIf'
+$run = Invoke-Bootstrapper -SourcePath "$RepositoryPath\src" -ResultPath $ResultPath -ArgumentList '-WhatIf'
 
 $release = Import-PowerShellDataFile -LiteralPath "$RepositoryPath\src\ReleaseManifest.psd1"
 $problems = @(
