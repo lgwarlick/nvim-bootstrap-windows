@@ -3413,11 +3413,14 @@ function Invoke-BootstrapPreflight {
     $backupApproved = $false
     if ($backupNeeded) {
         $backupRoot = Get-BackupRoot
-        $elsewhere = @($existing | Where-Object { -not (Test-SameVolume -Path $_.Path -OtherPath $backupRoot) })
+        # Every item, not only existing ones: a rollback moves what the run created into the backup too (FR-60).
+        $elsewhere = @($paths.BackupItems | Where-Object {
+                -not (Test-SameVolume -Path $_.Path -OtherPath $backupRoot)
+            })
         if ($elsewhere.Count -gt 0) {
             throw ("These folders are on a different drive from the backup folder ${backupRoot}: " +
-                "$(@($elsewhere | ForEach-Object { $_.Path }) -join ', '). Backing them up would copy and delete " +
-                'instead of moving, so nothing was changed. Put them on the same drive (check XDG_CONFIG_HOME and ' +
+                "$(@($elsewhere | ForEach-Object { $_.Path }) -join ', '). A backup or a rollback could not " +
+                'move them, so nothing was changed. Put them on the same drive (check XDG_CONFIG_HOME and ' +
                 'XDG_DATA_HOME), then run the bootstrapper again.')
         }
         if ($Force) {

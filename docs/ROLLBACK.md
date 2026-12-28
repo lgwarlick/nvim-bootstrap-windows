@@ -98,8 +98,10 @@ configuration was only partly deployed, backs everything up after approval and i
    code 2 for manual recovery.
 
 **Different drives:** if a live location is on a different drive from `%LOCALAPPDATA%` (possible when
-`XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set), a move would become copy-then-delete. The bootstrapper checks this in
-step 0 and stops before anything is installed or moved (exit 3), reporting why.
+`XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set), a move would become copy-then-delete. When a backup is needed, the
+bootstrapper checks this in step 0 for the live location of every item in the backup, including folders that do not
+exist yet, because a rollback moves what the run created there into the backup. If any is on a different drive, it
+stops before anything is installed or moved (exit 3), reporting why.
 
 ## How restore works (automatic rollback)
 
