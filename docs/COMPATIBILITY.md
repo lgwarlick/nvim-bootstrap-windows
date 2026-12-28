@@ -60,6 +60,7 @@ Used as-is; never installed or replaced by the bootstrapper.
 |---|---|---|
 | Pester | 5.9.1 exactly, CurrentUser scope | ADR-013, NFR-07 |
 | PSScriptAnalyzer | 1.25.0 exactly, CurrentUser scope | ADR-027, NFR-07 |
+| WinGet in Windows Sandbox | 1.30.320 exactly, installed only in the sandbox (`tests/EndToEnd/WinGet.psd1`) | ADR-021 |
 
 ## Release compatibility check
 
