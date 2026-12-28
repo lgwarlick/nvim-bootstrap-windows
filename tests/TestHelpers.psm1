@@ -27,11 +27,18 @@ function Import-ModuleUnderTest {
     <#
     .SYNOPSIS
         Imports a fresh copy of NeovimBootstrap from this repository.
+
+    .PARAMETER SourcePath
+        The folder to import it from. Default: src. The module installs the release that is in its own folder.
     #>
     [CmdletBinding()]
-    param()
+    param(
+        [string] $SourcePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'src')
+    )
 
-    $manifestPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\NeovimBootstrap.psd1'
+    # -Force replaces only a module that was imported from the same folder.
+    Remove-Module -Name NeovimBootstrap -Force -ErrorAction SilentlyContinue
+    $manifestPath = Join-Path $SourcePath 'NeovimBootstrap.psd1'
     # -Global: without it, the module would be visible only inside this helper module.
     Import-Module -Name $manifestPath -Force -Global
 }
@@ -276,6 +283,92 @@ function Get-SampleReleaseManifest {
     }
 }
 
+function Edit-ReleasePin {
+    # Replaces the one value in a file that Pattern finds between its groups "before" and "after". Throws if there is
+    # not exactly one, or if it already has the new value.
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $Pattern,
+        [Parameter(Mandatory)] [string] $Value
+    )
+
+    $text = [System.IO.File]::ReadAllText($Path)
+    $found = [regex]::Matches($text, "(?m)(?<before>$Pattern')(?<value>[^']+)'")
+    if ($found.Count -ne 1) {
+        throw "PreviousRelease.psd1: $Path has $($found.Count) matches for $Pattern, not 1."
+    }
+    $current = $found[0].Groups['value']
+    if ($current.Value -eq $Value) {
+        throw "PreviousRelease.psd1: $Value is also the pin of the current release ($Pattern). Choose an older one."
+    }
+    # WriteAllText writes UTF-8 without a BOM, and the line endings stay as they are.
+    [System.IO.File]::WriteAllText($Path, $text.Remove($current.Index, $current.Length).Insert($current.Index, $Value))
+}
+
+function New-PreviousRelease {
+    <#
+    .SYNOPSIS
+        Creates the earlier release of the upgrade tests (FR-02) in a new folder: a copy of src\ with the pins in
+        tests\Fixtures\PreviousRelease.psd1.
+
+    .DESCRIPTION
+        Only the pins and the release version differ; the code is the current one. Import-ModuleUnderTest -SourcePath
+        imports it. Copy-CurrentRelease then turns the folder into the current release.
+
+    .PARAMETER Path
+        The folder to create. It must not exist.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Creates a new folder for a test and never replaces one.')]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    if (Test-Path -LiteralPath $Path) {
+        throw "Cannot create the previous release: $Path already exists."
+    }
+    $pins = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'Fixtures\PreviousRelease.psd1')
+    New-Item -ItemType Directory -Path $Path | Out-Null
+    Copy-CurrentRelease -Path $Path
+
+    $manifest = Join-Path $Path 'ReleaseManifest.psd1'
+    Edit-ReleasePin -Path $manifest -Pattern '^\s*ReleaseVersion\s*=\s*' -Value $pins.ReleaseVersion
+    foreach ($name in 'Neovim', 'TreeSitterCli') {
+        Edit-ReleasePin -Path $manifest -Pattern "^\s*$name\s*=.*\bVersion = " -Value $pins[$name]
+    }
+    $lockPath = Join-Path $Path 'config\lazy-lock.json'
+    foreach ($name in $pins.Plugins.Keys) {
+        # The lockfile uses double quotes, so it is changed by the current commit instead.
+        $lock = [System.IO.File]::ReadAllText($lockPath)
+        $current = ($lock | ConvertFrom-Json).$name.commit
+        if ($current -eq $pins.Plugins[$name]) {
+            throw "PreviousRelease.psd1: $name has the commit of the current release. Choose an older one."
+        }
+        [System.IO.File]::WriteAllText($lockPath, $lock.Replace($current, $pins.Plugins[$name]))
+    }
+    foreach ($name in $pins.MasonTools.Keys) {
+        Edit-ReleasePin -Path (Join-Path $Path 'config\lua\config\pins.lua') `
+            -Pattern "^\s*\['$([regex]::Escape($name))'\] = " -Value $pins.MasonTools[$name]
+    }
+}
+
+function Copy-CurrentRelease {
+    <#
+    .SYNOPSIS
+        Copies the current release (src\) over an existing folder.
+
+    .PARAMETER Path
+        The folder.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    Copy-Item -Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'src\*') -Destination $Path -Recurse -Force
+}
+
 function Get-FileSnapshot {
     <#
     .SYNOPSIS
@@ -356,4 +449,5 @@ function Get-LostFile {
 }
 
 Export-ModuleMember -Function Import-ModuleUnderTest, Assert-TestSandbox, Enter-TestSandbox, Exit-TestSandbox,
-    Get-FixtureOutput, Add-StoreAliasStub, Get-SampleReleaseManifest, Get-FileSnapshot, Get-LostFile
+    Get-FixtureOutput, Add-StoreAliasStub, Get-SampleReleaseManifest, New-PreviousRelease, Copy-CurrentRelease,
+    Get-FileSnapshot, Get-LostFile

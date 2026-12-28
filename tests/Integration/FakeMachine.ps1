@@ -4,6 +4,9 @@
 # faked there. The fake Neovim installs small stand-ins for plugins, Mason tools, and parsers at their pinned versions,
 # so steps 7 and 8 also run for real.
 #
+# The machine installs the release that is in the folder of the imported module. Changing that release later changes what
+# the next run installs (Upgrade.Tests.ps1).
+#
 # $script:machine describes the machine and injects failures:
 #   Versions       WinGet ID -> installed version
 #   Unoffered      '<ID> <version>' that WinGet no longer offers
@@ -209,9 +212,12 @@ function Invoke-MachineNeovim {
     param([string[]] $ArgumentList)
 
     $data = $script:machine.Paths.Data
-    $source = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\config'
+    $source = Join-Path (Get-Module -Name NeovimBootstrap).ModuleBase 'config'
     $pinPath = "$source\lua\config\pins.lua"
     $text = $ArgumentList -join ' '
+    # Parser revisions follow the nvim-treesitter commit.
+    $lock = [System.IO.File]::ReadAllText("$source\lazy-lock.json") | ConvertFrom-Json
+    $revision = $lock.'nvim-treesitter'.commit.Substring(0, 8)
 
     if ($ArgumentList -contains '--version') {
         $lines = (Get-FixtureOutput -Name 'nvim-version-same').Output
@@ -221,7 +227,6 @@ function Invoke-MachineNeovim {
         return New-ProgramResult -Output $script:machine.Paths.Config, $data
     }
     if ($text -match '\+Lazy! restore ([^+]+) \+qa!') {
-        $lock = [System.IO.File]::ReadAllText("$source\lazy-lock.json") | ConvertFrom-Json
         foreach ($name in $Matches[1].Split(' ')) {
             Write-MachineFile -Path "$data\lazy\$name\.git\commit" -Content $lock.$name.commit
         }
@@ -235,7 +240,7 @@ function Invoke-MachineNeovim {
             param($Path) Get-TreeSitterParserPin -Path $Path
         }
         Write-MachineFile -Path "$data\lazy\nvim-treesitter\lua\nvim-treesitter\parsers.lua" -Content (
-            @($parsers | ForEach-Object { "  $_ = {`n      revision = 'r-$_',`n  }," }) -join "`n")
+            @($parsers | ForEach-Object { "  $_ = {`n      revision = '$revision-$_',`n  }," }) -join "`n")
         return Invoke-MachineHook -Name 'plugins'
     }
     if ($ArgumentList -contains '+MasonUpdate') {
@@ -252,7 +257,7 @@ function Invoke-MachineNeovim {
     if ($text -match "nvim-treesitter'\)\.install\(\{ '([^}]+)' \}") {
         foreach ($name in $Matches[1] -split "', '") {
             Write-MachineFile -Path "$data\site\parser\$name.so" -Content 'parser'
-            Write-MachineFile -Path "$data\site\parser-info\$name.revision" -Content "r-$name"
+            Write-MachineFile -Path "$data\site\parser-info\$name.revision" -Content "$revision-$name"
             Write-MachineFile -Path "$data\site\queries\$name\highlights.scm" -Content 'queries'
         }
         return Invoke-MachineHook -Name 'parsers'

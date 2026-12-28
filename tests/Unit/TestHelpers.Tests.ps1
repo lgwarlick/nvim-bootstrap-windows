@@ -308,6 +308,56 @@ Describe 'Add-StoreAliasStub' {
     }
 }
 
+Describe 'New-PreviousRelease and Copy-CurrentRelease' {
+    BeforeAll {
+        $source = Join-Path $repoRoot 'src'
+        $release = Join-Path $TestDrive 'previous'
+        $pins = Import-PowerShellDataFile -LiteralPath (Join-Path $repoRoot 'tests\Fixtures\PreviousRelease.psd1')
+
+        function Get-ReleaseFile {
+            param([string] $Path)
+            @(Get-FileSnapshot -Path $Path | ForEach-Object { "$($_.Path.Substring($Path.Length))|$($_.Hash)" })
+        }
+
+        New-PreviousRelease -Path $release
+        $changed = @(Compare-Object (Get-ReleaseFile $source) (Get-ReleaseFile $release) |
+                ForEach-Object { $_.InputObject.Split('|')[0] } | Sort-Object -Unique)
+        $manifest = Import-PowerShellDataFile -LiteralPath (Join-Path $release 'ReleaseManifest.psd1')
+        $lock = [System.IO.File]::ReadAllText((Join-Path $release 'config\lazy-lock.json')) | ConvertFrom-Json
+        $lua = [System.IO.File]::ReadAllText((Join-Path $release 'config\lua\config\pins.lua'))
+    }
+
+    It 'changes only the files that hold pins' {
+        $changed | Should -Be '\config\lazy-lock.json', '\config\lua\config\pins.lua', '\ReleaseManifest.psd1'
+    }
+
+    It 'has the pins of the fixture' {
+        $manifest.ReleaseVersion | Should -Be $pins.ReleaseVersion
+        $manifest.Neovim.Version | Should -Be $pins.Neovim
+        $manifest.TreeSitterCli.Version | Should -Be $pins.TreeSitterCli
+        foreach ($name in $pins.Plugins.Keys) { $lock.$name.commit | Should -Be $pins.Plugins[$name] }
+        foreach ($name in $pins.MasonTools.Keys) { $lua | Should -BeLike "*``['$name'``] = '$($pins.MasonTools[$name])',*" }
+    }
+
+    It 'is older than the current release' {
+        $current = Import-PowerShellDataFile -LiteralPath (Join-Path $source 'ReleaseManifest.psd1')
+        [version] $pins.ReleaseVersion | Should -BeLessThan ([version] $current.ReleaseVersion)
+        [version] $pins.Neovim | Should -BeLessThan ([version] $current.Neovim.Version)
+        [version] $pins.TreeSitterCli | Should -BeLessThan ([version] $current.TreeSitterCli.Version)
+    }
+
+    It 'does not replace an existing folder' {
+        { New-PreviousRelease -Path $release } | Should -Throw '*already exists*'
+    }
+
+    It 'becomes the current release' {
+        $copy = Join-Path $TestDrive 'upgraded'
+        New-PreviousRelease -Path $copy
+        Copy-CurrentRelease -Path $copy
+        Get-ReleaseFile $copy | Should -Be (Get-ReleaseFile $source)
+    }
+}
+
 Describe 'Get-FileSnapshot and Get-LostFile' {
     BeforeEach {
         # A new folder for each test: TestDrive is shared by the tests of a block.
