@@ -70,6 +70,38 @@ Describe 'The guard against running on the host' {
     }
 }
 
+Describe 'Test-SandboxOpen and Wait-SandboxClosed' {
+    BeforeEach {
+        # Get-Process as on Windows 11: the server keeps running in the background after the sandbox is closed.
+        $script:processes = @('WindowsSandboxServer')
+        Mock -ModuleName EndToEnd Get-Process {
+            $script:processes | Where-Object { $process = $_; @($Name | Where-Object { $process -like $_ }).Count } |
+                ForEach-Object { [pscustomobject] @{ Name = $_ } }
+        }
+        Mock -ModuleName EndToEnd Start-Sleep { $script:processes = @('WindowsSandboxServer') }
+    }
+
+    It 'is open while <_> runs' -ForEach 'WindowsSandboxRemoteSession', 'WindowsSandboxClient' {
+        $script:processes += $_
+        Test-SandboxOpen | Should -BeTrue
+    }
+
+    It 'is not open when only the background server runs' {
+        Test-SandboxOpen | Should -BeFalse
+    }
+
+    It 'waits until the sandbox is closed' {
+        $script:processes += 'WindowsSandboxRemoteSession'
+        Wait-SandboxClosed -TimeoutSeconds 60 | Should -BeTrue
+        Should -Invoke -ModuleName EndToEnd Start-Sleep -Times 1 -Exactly
+    }
+
+    It 'gives up after the timeout' {
+        $script:processes += 'WindowsSandboxRemoteSession'
+        Wait-SandboxClosed -TimeoutSeconds 0 | Should -BeFalse
+    }
+}
+
 Describe 'Save-WinGetPackage' {
     BeforeEach {
         $cache = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))

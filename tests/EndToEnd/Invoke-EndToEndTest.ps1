@@ -46,7 +46,7 @@ try {
         throw 'Windows Sandbox is not enabled on this machine (docs/COMPATIBILITY.md, "Reference test device").'
     }
     # Only one sandbox can be open at a time.
-    if (Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue) {
+    if (Test-SandboxOpen) {
         throw 'Windows Sandbox is already open. Close it, then run this again.'
     }
 
@@ -60,6 +60,10 @@ try {
     Write-Information -MessageData "Running $Scenario in Windows Sandbox. Results: $results" -InformationAction Continue
     Start-Process -FilePath $program -ArgumentList "`"$file`""
     $result = Wait-SandboxResult -ResultPath $results -TimeoutSeconds ($TimeoutMinutes * 60)
+    # Wait for the shutdown too, so that the next run can start at once.
+    if (-not $KeepOpen -and -not (Wait-SandboxClosed -TimeoutSeconds 120)) {
+        Write-Warning 'The result is here, but Windows Sandbox is still open. Close its window before the next run.'
+    }
 }
 catch {
     $Host.UI.WriteErrorLine($_.Exception.Message)

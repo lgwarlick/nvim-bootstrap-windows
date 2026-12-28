@@ -167,6 +167,44 @@ function Save-WinGetPackage {
     }
 }
 
+function Test-SandboxOpen {
+    <#
+    .SYNOPSIS
+        Returns $true while a Windows Sandbox is open. WindowsSandboxServer does not count: it keeps running in the
+        background after the sandbox is closed.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    $names = 'WindowsSandboxRemoteSession', 'WindowsSandboxClient'
+    return (@(Get-Process -Name $names -ErrorAction SilentlyContinue).Count -gt 0)
+}
+
+function Wait-SandboxClosed {
+    <#
+    .SYNOPSIS
+        Waits until no Windows Sandbox is open. Returns $false if one still is after the timeout.
+
+    .PARAMETER TimeoutSeconds
+        How long to wait.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [int] $TimeoutSeconds
+    )
+
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while (Test-SandboxOpen) {
+        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            return $false
+        }
+        Start-Sleep -Seconds 1
+    }
+    return $true
+}
+
 function Wait-SandboxResult {
     <#
     .SYNOPSIS
@@ -348,4 +386,4 @@ function Stop-Sandbox {
 }
 
 Export-ModuleMember -Function Get-SandboxFolder, Get-ScenarioPath, New-SandboxConfiguration, Save-WinGetPackage,
-    Wait-SandboxResult, Assert-Sandbox, Install-WinGetPackage, Invoke-Bootstrapper, Write-SandboxResult, Stop-Sandbox
+    Test-SandboxOpen, Wait-SandboxClosed, Wait-SandboxResult, Assert-Sandbox, Install-WinGetPackage, Invoke-Bootstrapper, Write-SandboxResult, Stop-Sandbox
