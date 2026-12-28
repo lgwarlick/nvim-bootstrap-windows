@@ -3,7 +3,8 @@
 How the bootstrapper protects the user's existing Neovim setup and restores it when a run fails.
 
 Requirements: FR-32, FR-33, FR-60, FR-61, FR-62, FR-63, FR-80. Decisions: ADR-028 (scope and method), ADR-016
-(location), ADR-032 (interrupted runs), ADR-033 (parser revision files).
+(location), ADR-032 (interrupted runs), ADR-033 (parser revision files), ADR-034
+(what a failed run leaves in place).
 Where these steps sit in the run: [ARCHITECTURE.md](ARCHITECTURE.md#execution-flow).
 
 ## Guarantees
@@ -42,7 +43,11 @@ Live locations come from Neovim's `stdpath()` (ARCHITECTURE.md, Path resolution)
   what is missing. Nothing existing is replaced, so no backup is needed. Like every write, repair runs only while
   Neovim is closed (FR-34).
 - **Anything else** (first install over a user's own config, or upgrading from an older release): all items above
-  that exist are backed up together, after approval.
+  that exist are backed up together, after approval. If none exist (a fresh machine), there is no backup.
+
+**If a run without a backup fails**, there is nothing to restore. What it had already installed stays in place, and the
+summary and the log say so (ADR-034). The next run continues from there: it adds missing plugin data, or, if the
+configuration was only partly deployed, backs everything up after approval and installs it again.
 
 ## Backup layout
 
@@ -117,6 +122,8 @@ steps 2–5.
    newer version; after any other failure, such as a failed download, keep the installed Neovim and stop with exit
    code 2. If no Neovim was installed before the run, the newly installed Neovim is left in place.
 5. **Record** the outcome in the manifest (`status: restored`) and the run log.
+
+A tree-sitter-cli that the run installed is not rolled back (ADR-034).
 
 If any restore step fails, the run stops with **exit code 2**, prints the backup and log paths, and leaves both
 untouched for manual recovery.
