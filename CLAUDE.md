@@ -95,6 +95,9 @@ external programs, so a full run uses the real module; `Get-FileSnapshot` and `G
 `New-PreviousRelease` creates an earlier release for upgrade tests from the pins in `tests/Fixtures/PreviousRelease.psd1`;
 it fails when one of them equals the current pin, so choose an older one there after a pin change.
 
+End-to-end tests run in Windows Sandbox: `tests\EndToEnd\Invoke-EndToEndTest.ps1 -Scenario <name>` (see
+[tests/EndToEnd/README.md](tests/EndToEnd/README.md)). They open a window on this machine, so ask before running one.
+
 Every pull request runs validation and the Unit and Integration suites in GitHub Actions
 (`.github/workflows/pull-request.yml`, ADR-026). See the result with `gh pr checks`, and the log of a failed run with
 `gh run view <run-id> --log-failed`.
