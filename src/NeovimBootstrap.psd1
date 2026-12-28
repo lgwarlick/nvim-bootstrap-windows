@@ -6,8 +6,9 @@
     Description       = 'Installs Neovim and a pinned, tested plugin configuration on Windows 11.'
     PowerShellVersion = '5.1'
 
-    # Only functions that bootstrap.ps1 calls are exported. Tests reach the others with InModuleScope.
-    FunctionsToExport = @('Invoke-NeovimBootstrap')
+    # Exported: what bootstrap.ps1 calls, and the restore for manual recovery (ROLLBACK.md).
+    # Tests reach the others with InModuleScope.
+    FunctionsToExport = @('Invoke-NeovimBootstrap', 'Restore-ConfigurationBackup')
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()

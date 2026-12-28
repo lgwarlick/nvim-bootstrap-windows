@@ -276,3 +276,252 @@ Describe 'Test-ConfigurationBackup' {
         (Test-Backup).Verified | Should -BeFalse
     }
 }
+
+Describe 'Restore-ConfigurationBackup' {
+    # ROLLBACK.md, "How restore works" steps 1-3 and 5 (FR-60, FR-62, FR-71, NFR-04).
+    BeforeAll {
+        function Invoke-Restore {
+            param([hashtable] $Extra = @{})
+
+            InModuleScope NeovimBootstrap -Parameters @{ Backup = $backup; Extra = $Extra } {
+                param($Backup, $Extra) Restore-ConfigurationBackup -Path $Backup @Extra
+            }
+        }
+
+        function Read-Manifest {
+            Get-Content -LiteralPath (Join-Path $backup 'manifest.json') -Raw | ConvertFrom-Json
+        }
+
+        function Write-ManifestStatus {
+            param([string] $Status)
+
+            $file = Join-Path $backup 'manifest.json'
+            $text = [System.IO.File]::ReadAllText($file) -replace '("status":\s*)"\w+"', "`$1`"$Status`""
+            [System.IO.File]::WriteAllText($file, $text)
+        }
+    }
+
+    BeforeEach {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $paths = InModuleScope NeovimBootstrap { Get-NeovimPath }
+        Assert-TestSandbox -TestDrivePath $TestDrive -Path $paths.Config, $paths.Data
+        Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $false }
+
+        # The user's setup: no Mason tools and no queries.
+        Write-TestFile -Root $paths.Config -RelativePath 'init.lua' -Content "-- mine`n"
+        Write-TestFile -Root $paths.Config -RelativePath 'lua\me\keys.lua' -Content "-- my keys`n"
+        Write-TestFile -Root $paths.Data -RelativePath 'lazy\plugin\init.lua' -Content 'plugin'
+        # Git needs its empty folders.
+        New-Item -ItemType Directory -Path (Join-Path $paths.Data 'lazy\plugin\.git\refs\tags') | Out-Null
+        Write-TestFile -Root $paths.Data -RelativePath 'site\parser\lua.dll' -Content 'parser'
+        Write-TestFile -Root $paths.Data -RelativePath 'shada\main.shada' -Content 'history'
+        $before = @{}
+        foreach ($item in $paths.BackupItems) { $before[$item.Name] = Get-TreeSnapshot -Path $item.Path }
+        $shadaBefore = Get-TreeSnapshot -Path (Join-Path $paths.Data 'shada')
+
+        $backup = (Invoke-Backup).Path
+        $backupBefore = @{}
+        foreach ($item in $paths.BackupItems) {
+            $backupBefore[$item.Name] = Get-TreeSnapshot -Path (Join-Path $backup $item.BackupPath)
+        }
+    }
+
+    AfterEach {
+        Exit-TestSandbox -Sandbox $sandbox
+    }
+
+    Context 'after a failed run' {
+        BeforeEach {
+            # What the failed run left: a new configuration, plugins, and Mason tools, but no parsers yet.
+            Write-TestFile -Root $paths.Config -RelativePath 'init.lua' -Content "-- release`n"
+            Write-TestFile -Root $paths.Data -RelativePath 'lazy\other\init.lua' -Content 'other plugin'
+            Write-TestFile -Root $paths.Data -RelativePath 'mason\tool.exe' -Content 'tool'
+            $failedRun = @{}
+            foreach ($item in $paths.BackupItems) { $failedRun[$item.Name] = Get-TreeSnapshot -Path $item.Path }
+        }
+
+        It 'puts back exactly what was there before the run, including what did not exist (FR-60)' {
+            $result = Invoke-Restore
+
+            $result.Status | Should -Be 'Restored'
+            $result.Path | Should -Be $backup
+            $result.Items | Should -Be @('config', 'lazy', 'parser')
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+            }
+            Join-Path $paths.Data 'mason' | Should -Not -Exist
+            Join-Path $paths.Data 'lazy\plugin\.git\refs\tags' | Should -Exist
+        }
+
+        It 'keeps the files of the failed run in the failed folder of the backup (NFR-04)' {
+            $result = Invoke-Restore
+
+            Split-Path -Parent $result.FailedPath | Should -Be (Join-Path $backup 'failed')
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path (Join-Path $result.FailedPath $item.BackupPath) | Should -Be $failedRun[$item.Name]
+            }
+        }
+
+        It 'leaves the backup complete and other user data alone (FR-62)' {
+            Invoke-Restore | Out-Null
+
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path (Join-Path $backup $item.BackupPath) | Should -Be $backupBefore[$item.Name]
+            }
+            Get-TreeSnapshot -Path (Join-Path $paths.Data 'shada') | Should -Be $shadaBefore
+        }
+
+        It 'sets the status to restored and keeps the rest of the manifest' {
+            $old = Read-Manifest
+            Invoke-Restore | Out-Null
+            $new = Read-Manifest
+
+            $new.status | Should -Be 'restored'
+            $old.status = 'restored'
+            ConvertTo-Json $new -Depth 8 | Should -Be (ConvertTo-Json $old -Depth 8)
+        }
+
+        It 'gives the same result when run again, and keeps what each restore replaced' {
+            $first = Invoke-Restore
+            Write-TestFile -Root $paths.Config -RelativePath 'later.lua' -Content 'added later'
+
+            $second = Invoke-Restore
+
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+            }
+            $second.FailedPath | Should -Not -Be $first.FailedPath
+            Get-TreeSnapshot -Path (Join-Path $first.FailedPath 'config') | Should -Be $failedRun['config']
+            Join-Path $second.FailedPath 'config\later.lua' | Should -Exist
+            (Read-Manifest).status | Should -Be 'restored'
+        }
+
+        It 'changes nothing with -WhatIf (FR-71)' {
+            $treeBefore = Get-TreeSnapshot -Path $TestDrive
+
+            $result = Invoke-Restore -Extra @{ WhatIf = $true }
+
+            $result.Status | Should -Be 'WouldRestore'
+            Get-TreeSnapshot -Path $TestDrive | Should -Be $treeBefore
+            Join-Path $backup 'failed' | Should -Not -Exist
+        }
+
+        It 'changes nothing while Neovim is running (FR-34)' {
+            Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $true }
+            $treeBefore = Get-TreeSnapshot -Path $TestDrive
+
+            { Invoke-Restore } | Should -Throw '*Neovim is running*'
+
+            Get-TreeSnapshot -Path $TestDrive | Should -Be $treeBefore
+        }
+
+        It 'changes nothing when the backup is damaged: <Case>' -ForEach @(
+            @{ Case = 'a changed file'; Damage = { [System.IO.File]::WriteAllText((Join-Path $backup 'config\init.lua'), "-- MINE`n") }; Message = '*init.lua has different content*' }
+            @{ Case = 'a missing item'; Damage = { [System.IO.Directory]::Move((Join-Path $backup 'data\lazy'), (Join-Path $backup 'aside')) }; Message = '*lazy*missing*' }
+            @{ Case = 'an unknown item'; Damage = {
+                    $file = Join-Path $backup 'manifest.json'
+                    [System.IO.File]::WriteAllText($file, ([System.IO.File]::ReadAllText($file) -replace '"mason"', '"surprise"'))
+                }; Message = "*unknown item 'surprise'*" }
+            @{ Case = 'an unknown format'; Damage = {
+                    $file = Join-Path $backup 'manifest.json'
+                    [System.IO.File]::WriteAllText($file, ([System.IO.File]::ReadAllText($file) -replace '("schemaVersion":\s*)1', '${1}2'))
+                }; Message = '*schemaVersion*' }
+        ) {
+            . $Damage
+            $treeBefore = Get-TreeSnapshot -Path $TestDrive
+
+            { Invoke-Restore } | Should -Throw $Message
+
+            Get-TreeSnapshot -Path $TestDrive | Should -Be $treeBefore
+        }
+
+        It 'reports a failed-run file that is in use, loses nothing, and works when run again' {
+            $lock = [System.IO.File]::Open((Join-Path $paths.Data 'lazy\other\init.lua'), 'Open', 'Read', 'None')
+            try {
+                $failure = { Invoke-Restore } | Should -Throw -PassThru
+            }
+            finally {
+                $lock.Dispose()
+            }
+
+            $failure.Exception.Message | Should -BeLike "*$backup*"
+            $failure.Exception.Data['BackupPath'] | Should -Be $backup
+            $failedPath = $failure.Exception.Data['FailedPath']
+            Get-TreeSnapshot -Path (Join-Path $failedPath 'config') | Should -Be $failedRun['config']
+            Get-TreeSnapshot -Path (Join-Path $paths.Data 'lazy') | Should -Be $failedRun['lazy']
+            (Read-Manifest).status | Should -Be 'verified'
+
+            (Invoke-Restore).Status | Should -Be 'Restored'
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+            }
+        }
+
+        It 'reports a copy that fails partway, and leaves the backup and the failed folder intact' {
+            Mock -ModuleName NeovimBootstrap Copy-BackupDirectory { throw 'The disk is full.' } -ParameterFilter {
+                $Source -like '*\data\lazy'
+            }
+
+            $failure = { Invoke-Restore } | Should -Throw '*disk is full*' -PassThru
+
+            $failedPath = $failure.Exception.Data['FailedPath']
+            foreach ($item in $paths.BackupItems) {
+                Get-TreeSnapshot -Path (Join-Path $backup $item.BackupPath) | Should -Be $backupBefore[$item.Name]
+                Get-TreeSnapshot -Path (Join-Path $failedPath $item.BackupPath) | Should -Be $failedRun[$item.Name]
+            }
+            (Read-Manifest).status | Should -Be 'verified'
+        }
+
+        It 'fails when the restored files do not match the manifest' {
+            Mock -ModuleName NeovimBootstrap Copy-BackupDirectory { }
+
+            { Invoke-Restore } | Should -Throw '*init.lua is missing*'
+            (Read-Manifest).status | Should -Be 'verified'
+        }
+    }
+
+    It 'restores when nothing is in the live locations, and creates no failed folder' {
+        $result = Invoke-Restore
+
+        $result.FailedPath | Should -BeNullOrEmpty
+        Join-Path $backup 'failed' | Should -Not -Exist
+        foreach ($item in $paths.BackupItems) {
+            Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name]
+        }
+    }
+
+    Context 'when the run was interrupted during the backup (status created)' {
+        BeforeEach {
+            # Only the configuration was moved. The plugins and parsers never left their live location.
+            foreach ($item in $paths.BackupItems | Where-Object { $_.Name -in 'lazy', 'parser' }) {
+                [System.IO.Directory]::Move((Join-Path $backup $item.BackupPath), $item.Path)
+            }
+            Write-ManifestStatus -Status 'created'
+        }
+
+        It 'restores the moved item and leaves the others where they are, also when run again' {
+            foreach ($attempt in 1..2) {
+                $result = Invoke-Restore
+
+                $result.Items | Should -Be @('config')
+                foreach ($item in $paths.BackupItems) {
+                    Get-TreeSnapshot -Path $item.Path | Should -Be $before[$item.Name] -Because "attempt $attempt"
+                }
+                (Read-Manifest).status | Should -Be 'restored'
+            }
+        }
+
+        It 'changes nothing when an item is neither in the backup nor in its live location' {
+            [System.IO.Directory]::Move((Join-Path $paths.Data 'lazy'), (Join-Path $paths.Data 'aside'))
+            $treeBefore = Get-TreeSnapshot -Path $TestDrive
+
+            { Invoke-Restore } | Should -Throw '*lazy*'
+
+            Get-TreeSnapshot -Path $TestDrive | Should -Be $treeBefore
+        }
+    }
+
+    It 'can be called directly for manual recovery' {
+        (Get-Module NeovimBootstrap).ExportedFunctions.Keys | Should -Contain 'Restore-ConfigurationBackup'
+    }
+}
