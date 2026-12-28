@@ -284,8 +284,7 @@ Describe '<Table>: <Name>' -ForEach @(
     It 'leaves the expected files, Neovim version, and backups' {
         $filesNow = Get-LiveSnapshot
         switch ($Live) {
-            # parser-info is not part of the backup, so rollback leaves the failed run's files there (#179).
-            'Original' { @($filesNow | Where-Object { $_ -notlike '*\site\parser-info\*' }) | Should -Be $originalLive }
+            'Original' { $filesNow | Should -Be $originalLive }
             'Release' { Test-ReleaseConfiguration | Should -BeTrue }
             'Failed' {
                 Test-ReleaseConfiguration | Should -BeTrue

@@ -116,12 +116,13 @@ Describe 'Get-NeovimPath' {
             $data = Join-Path $local 'nvim-data'
 
             @($paths.BackupItems | ForEach-Object { $_.Name }) |
-                Should -Be @('config', 'lazy', 'mason', 'parser', 'queries')
+                Should -Be @('config', 'lazy', 'mason', 'parser', 'parser-info', 'queries')
             @($paths.BackupItems | ForEach-Object { $_.Path }) | Should -Be @(
                 (Join-Path $local 'nvim'), (Join-Path $data 'lazy'), (Join-Path $data 'mason'),
-                (Join-Path $data 'site\parser'), (Join-Path $data 'site\queries'))
+                (Join-Path $data 'site\parser'), (Join-Path $data 'site\parser-info'), (Join-Path $data 'site\queries'))
             @($paths.BackupItems | ForEach-Object { $_.BackupPath }) |
-                Should -Be @('config', 'data\lazy', 'data\mason', 'data\site\parser', 'data\site\queries')
+                Should -Be @('config', 'data\lazy', 'data\mason', 'data\site\parser', 'data\site\parser-info',
+                    'data\site\queries')
             @($paths.BackupItems | Where-Object { $_.IsConfiguration } | ForEach-Object { $_.Name }) |
                 Should -Be @('config')
         }

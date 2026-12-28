@@ -3,7 +3,7 @@
 How the bootstrapper protects the user's existing Neovim setup and restores it when a run fails.
 
 Requirements: FR-32, FR-33, FR-60, FR-61, FR-62, FR-63, FR-80. Decisions: ADR-028 (scope and method), ADR-016
-(location), ADR-032 (interrupted runs).
+(location), ADR-032 (interrupted runs), ADR-033 (parser revision files).
 Where these steps sit in the run: [ARCHITECTURE.md](ARCHITECTURE.md#execution-flow).
 
 ## Guarantees
@@ -28,7 +28,7 @@ A run backs up **only what it is about to replace**, as one set:
 | Configuration | `stdpath('config')` — `%LOCALAPPDATA%\nvim` | Replaced by deployment (step 6) |
 | Plugins | `stdpath('data')\lazy` | Replaced by plugin restore (step 7) |
 | Mason tools | `stdpath('data')\mason` | Replaced by Mason installs (step 7) |
-| Tree-sitter parsers and queries | `stdpath('data')\site\parser`, `stdpath('data')\site\queries` | Replaced by parser installs (step 7) |
+| Tree-sitter parsers, their revision files, and queries | `stdpath('data')\site\parser`, `stdpath('data')\site\parser-info`, `stdpath('data')\site\queries` | Replaced by parser installs (step 7) |
 
 Not touched and not backed up: anything else under `stdpath('data')`, such as shada history, undo files, swap
 files, and logs. These belong to the user's editing sessions, not to the release.
@@ -55,7 +55,7 @@ Live locations come from Neovim's `stdpath()` (ARCHITECTURE.md, Path resolution)
 │   │   ├── data\
 │   │   │   ├── lazy\
 │   │   │   ├── mason\
-│   │   │   └── site\parser\, site\queries\
+│   │   │   └── site\parser\, site\parser-info\, site\queries\
 │   │   └── failed\                   only if a restore happened: the failed run's files, kept for diagnosis
 │   │       └── 2026-11-25T14-09-30\  one folder per restore, laid out like the backup (config\, data\)
 │   └── 2026-11-26T09-10-11-recovery\ only after an interrupted run: the partial state it left (FR-63)
