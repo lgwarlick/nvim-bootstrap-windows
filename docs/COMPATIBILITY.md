@@ -93,6 +93,7 @@ The device the first release is verified on (ADR-012). Recorded so results can b
 | OS (2026-12-27) | Windows 11 Pro 10.0.26300, x64 |
 | Windows PowerShell | 5.1.26100 |
 | Installed for the whole machine (2026-12-27) | Neovim 0.12.6, Git 2.56.1, Node.js 26.13.1, Python 3.14.10, Terraform 1.17.2, Zig 0.17.1, tree-sitter-cli 0.27.2 |
+| Windows Sandbox (2026-12-28) | Enabled (optional feature `Containers-DisposableClientVM`), for the end-to-end tests (ADR-021) |
 | Not installed (2026-12-27) | PowerShell 7 |
 | Also present | 7-Zip 26.06 (not used, ADR-015); Visual Studio Build Tools 2026 (MSVC; see known issue 6) |
 

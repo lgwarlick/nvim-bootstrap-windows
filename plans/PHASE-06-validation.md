@@ -16,7 +16,7 @@ Test full bootstrap execution, broken configurations, failed plugin installation
 - **Windows Sandbox enabled on the reference test device** (ADR-021). This is a one-time host change (Windows
   optional feature `Containers-DisposableClientVM`, plus a reboot), performed by the project owner or with their
   explicit approval. Confirmed supported on 2026-11-25: Windows 11 Pro build 26200, hypervisor running, 31.7 GB RAM,
-  12 cores; feature currently Disabled.
+  12 cores; feature enabled, checked on 2026-12-28.
 - Tests that install, downgrade, or uninstall Neovim never run on the host (AGENTS.md safety rules).
 
 ## Scope
