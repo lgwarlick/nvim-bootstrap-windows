@@ -139,7 +139,8 @@ function Invoke-WinGet {
         Runs winget.exe for one package and returns its Output lines and ExitCode.
 
     .DESCRIPTION
-        Always passes --exact, --disable-interactivity, and --accept-source-agreements; install also passes
+        Always passes --exact, --disable-interactivity, and --accept-source-agreements; show and install also pass
+        --source winget, because nothing comes from the Microsoft Store (REQUIREMENTS.md); install also passes
         --accept-package-agreements, --silent, and --scope machine (ADR-031). An exit code other than 0 is a
         terminating error unless it is a benign code for that command (such as "already installed"); a benign code is
         returned for the caller to act on; the exception for any other code has it in Data['ExitCode']. Only install and
@@ -172,7 +173,8 @@ function Invoke-WinGet {
         if (-not $Version) {
             throw "Invoke-WinGet $Command needs a Version for $Id."
         }
-        $arguments += @('--version', $Version)
+        # Without a source, WinGet also searches the Microsoft Store, and fails when the Store does not work.
+        $arguments += @('--version', $Version, '--source', 'winget')
     }
     $arguments += @('--disable-interactivity', '--accept-source-agreements')
     if ($Command -eq 'install') {
