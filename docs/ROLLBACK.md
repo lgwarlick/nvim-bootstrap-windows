@@ -129,14 +129,17 @@ rollback failed (exit code 2).
 
 **Approval (step 0).** Report the interrupted run and its backup path, and ask, or accept `-Force` (FR-33). Without
 approval, stop with exit code 3 and change nothing. All other checks of step 0 come before the recovery starts,
-including that Neovim is closed (FR-34) and that WinGet offers the versions to install.
+including that Neovim is closed (FR-34) and that WinGet offers the versions to install. If it no
+longer offers `previousNeovimVersion`, that does not stop the run (see step 2 below).
 
 **Recovery (after step 0).**
 
 1. **Keep the partial state.** Move what the interrupted run left in each live location into a new folder,
    `backups\<timestamp>-recovery`, with its own manifest. `<timestamp>` is the start of the current run.
 2. **Restore** the interrupted run's backup as in "How restore works", steps 2-4: copy back, verify, and reinstall
-   `previousNeovimVersion` if the installed version differs.
+   `previousNeovimVersion` if the installed version differs. Exception: if step 0 found that WinGet no longer offers
+   that version, keep the installed Neovim, report it, and continue. Unlike a rollback, the run goes on to install the
+   pinned version in step 2.
 3. **Mark it resolved:** set `resolvedAt` and `status: restored` in the interrupted run's manifest. From then on it no
    longer counts as interrupted.
 4. **Continue** with step 1 in the same run. That run makes its own backup before it replaces anything.

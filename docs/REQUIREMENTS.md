@@ -71,7 +71,7 @@ demonstrated.
 | FR-60 | If configuration deployment or plugin installation fails, restore the previous configuration and plugin data from the backup. | Integration tests: injected failures |
 | FR-61 | If the run changed the Neovim version and a later step fails, reinstall the previously installed Neovim version. | Integration test (WinGet mocked) |
 | FR-62 | Never delete backups automatically. The one exception is the folder of a failed backup after everything was moved back and verified, which holds no backed-up files (ADR-028). | Unit tests; code review; validation check |
-| FR-63 | If the newest backup belongs to a run that never finished (for example, interrupted by Ctrl+C or power loss), report the interrupted run and its backup path and, with approval as in FR-33, recover from it: keep the partial state in a new backup folder, restore the configuration, the plugin data, and the previous Neovim version, and then continue with the run. Without approval, stop before making changes (ADR-032). | Unit tests; end-to-end test |
+| FR-63 | If the newest backup belongs to a run that never finished (for example, interrupted by Ctrl+C or power loss), report the interrupted run and its backup path and, with approval as in FR-33, recover from it: keep the partial state in a new backup folder, restore the configuration, the plugin data, and the previous Neovim version, and then continue with the run. If WinGet no longer offers that Neovim version, keep the installed one and report it. Without approval, stop before making changes (ADR-032). | Unit tests; end-to-end test |
 
 Backup and recovery details are defined in ROLLBACK.md.
 

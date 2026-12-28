@@ -509,7 +509,11 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
     state in a new backup folder, restores the configuration, the plugin data, and the previous Neovim version with the
     same logic as rollback, marks the backup resolved, and continues with the normal run.
   - Without approval the run stops with exit code 3 and changes nothing. If the recovery fails, it exits 2.
+  - If WinGet no longer offers the previous Neovim version, the recovery keeps the installed one, reports it, and
+    continues (decided 2026-12-27). Automatic rollback is unchanged: there it still ends with exit code 2 (ADR-028).
   - There is no new parameter. Details are in ROLLBACK.md.
 - **Consequences:** Users never restore by hand or edit a manifest after an interruption. A completed recovery is kept
   when a later step of the run fails, so exit code 1 allows for it (NFR-09). Rejected: stopping until the user runs
-  `Restore-ConfigurationBackup`; an `-AcknowledgeInterruptedRun` switch.
+  `Restore-ConfigurationBackup`; an `-AcknowledgeInterruptedRun` switch; stopping when
+  the previous Neovim version is no longer offered (every later run would stop too, although step 2 replaces that
+  version anyway).

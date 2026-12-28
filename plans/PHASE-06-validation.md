@@ -83,7 +83,8 @@ Each scenario injects one failure and checks the restored state and the exit cod
   a real Neovim downgrade with rollback, and an interrupted run (process stopped after backup, before deployment)
   followed by a run that stops with exit 3 without approval, and a run that recovers and finishes with approval.
 - Interrupted runs (unit): newest backup finished / unfinished / already resolved / no backups; a `-recovery` folder
-  is ignored; interrupted during the backup; interrupted during the recovery; recovery fails (exit 2).
+  is ignored; interrupted during the backup; interrupted during the recovery; the previous
+  Neovim no longer offered (kept, reported, run continues); recovery fails (exit 2).
 - Phase 03–05 suites still pass.
 
 ## Implementation Constraints
