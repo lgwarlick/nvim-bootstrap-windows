@@ -360,7 +360,7 @@ function Invoke-Bootstrapper {
         [Parameter(Mandatory)] [string] $ResultPath,
         [string[]] $ArgumentList = @(),
         [string] $Name = 'bootstrap',
-        [int] $TimeoutMinutes = 45
+        [int] $TimeoutMinutes = 90
     )
 
     Assert-Sandbox

@@ -26,7 +26,7 @@
 param(
     [Parameter(Mandatory)] [string] $Scenario,
     [switch] $KeepOpen,
-    [ValidateRange(1, 240)] [int] $TimeoutMinutes = 60
+    [ValidateRange(1, 240)] [int] $TimeoutMinutes = 120
 )
 
 Set-StrictMode -Version Latest

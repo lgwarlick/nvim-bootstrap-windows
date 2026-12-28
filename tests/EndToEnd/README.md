@@ -24,6 +24,9 @@ tests\EndToEnd\Invoke-EndToEndTest.ps1 -Scenario WhatIf -WhatIf    # only say wh
 The sandbox opens in a window, works without input, and shuts down when the scenario ends. Exit codes: 0 the scenario
 passed, 1 it failed, 2 it could not run or gave no result in time.
 
+A scenario that installs takes about 40 minutes on the reference test device, and `Upgrade` longer: some installers are
+very slow in the sandbox. `-TimeoutMinutes` sets how long to wait (120 by default).
+
 | Scenario | What it shows |
 |---|---|
 | `WhatIf` | The harness works, and a `-WhatIf` run on a clean machine exits 0 and changes nothing |
