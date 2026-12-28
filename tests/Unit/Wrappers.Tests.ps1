@@ -47,9 +47,9 @@ Describe 'Invoke-WinGet' {
         @{ Command = 'list'; Version = $null
             Expected = 'list --id Neovim.Neovim --exact --disable-interactivity --accept-source-agreements' }
         @{ Command = 'show'; Version = '0.12.6'
-            Expected = 'show --id Neovim.Neovim --exact --version 0.12.6 --disable-interactivity --accept-source-agreements' }
+            Expected = 'show --id Neovim.Neovim --exact --version 0.12.6 --source winget --disable-interactivity --accept-source-agreements' }
         @{ Command = 'install'; Version = '0.12.6'
-            Expected = 'install --id Neovim.Neovim --exact --version 0.12.6 --disable-interactivity --accept-source-agreements --accept-package-agreements --silent --scope machine' }
+            Expected = 'install --id Neovim.Neovim --exact --version 0.12.6 --source winget --disable-interactivity --accept-source-agreements --accept-package-agreements --silent --scope machine' }
         @{ Command = 'uninstall'; Version = $null
             Expected = 'uninstall --id Neovim.Neovim --exact --disable-interactivity --accept-source-agreements --silent' }
     ) {
