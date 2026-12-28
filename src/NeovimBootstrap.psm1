@@ -2861,6 +2861,36 @@ function Invoke-BootstrapPreflight {
     }
 }
 
+function Add-RunChange {
+    <#
+    .SYNOPSIS
+        Adds a line to the summary of a run and writes it to the run log at once, so that the log also has the changes
+        made before a step that fails (FR-80).
+
+    .PARAMETER Summary
+        The summary lines so far.
+
+    .PARAMETER LogPath
+        The run log. Empty for a run without a log.
+
+    .PARAMETER Label
+        What happened, such as installed.
+
+    .PARAMETER Text
+        What it happened to.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[string]] $Summary,
+        [AllowEmptyString()] [AllowNull()] [string] $LogPath,
+        [Parameter(Mandatory)] [string] $Label,
+        [Parameter(Mandatory)] [string] $Text
+    )
+
+    $Summary.Add(('  {0,-14} {1}' -f $Label, $Text))
+    Write-BootstrapLog -Path $LogPath -Message "$Label $Text"
+}
+
 function Invoke-NeovimBootstrap {
     <#
     .SYNOPSIS
@@ -2912,8 +2942,9 @@ function Invoke-NeovimBootstrap {
     $lines = New-Object System.Collections.Generic.List[string]
     $results = New-Object System.Collections.Generic.List[object]
     $warnings = New-Object System.Collections.Generic.List[object]
-    # Summary lines for steps 5-8: label and text.
-    $configurationLines = New-Object System.Collections.Generic.List[object]
+    # Summary lines for steps 1-8. Add-RunChange also writes each one to the log.
+    $changes = New-Object System.Collections.Generic.List[string]
+    $labels = @{ Installed = 'installed'; WouldInstall = 'would install'; Unchanged = 'unchanged' }
     # The run log and the backup are named by the same start time.
     $startedAt = Get-Date
     $backupPath = $null
@@ -2939,6 +2970,7 @@ function Invoke-NeovimBootstrap {
             $warnings.Add($warning)
         }
         $manifest = $preflight.Manifest
+        $record = @{ Summary = $changes; LogPath = $run.LogPath }
 
         $step = 'step 1 (shared dependencies)'
         $kept = New-Object System.Collections.Generic.List[string]
@@ -2957,6 +2989,9 @@ function Invoke-NeovimBootstrap {
                 elseif ($result) {
                     $result.Version = $entry.Dependency.TestedVersion
                 }
+                if ($result) {
+                    Add-RunChange @record -Label $labels[$result.Action] -Text "$($result.Name) $($result.Version)"
+                }
             }
 
             $step = 'step 2 (Neovim)'
@@ -2964,12 +2999,19 @@ function Invoke-NeovimBootstrap {
             $result = Install-Neovim -WinGetId $manifest.Neovim.WinGetId -Version $manifest.Neovim.Version `
                 -AllowDowngrade:$preflight.AllowDowngrade -WarningVariable installWarnings
             $results.Add($result)
+            if ($result) {
+                Add-RunChange @record -Label $labels[$result.Action] -Text "$($result.Name) $($result.Version)"
+            }
             foreach ($warning in $installWarnings) {
                 $warnings.Add($warning)
             }
 
             $step = 'step 3 (tree-sitter-cli)'
-            $results.Add((Install-TreeSitterCli -WinGetId $manifest.TreeSitterCli.WinGetId -Version $manifest.TreeSitterCli.Version))
+            $result = Install-TreeSitterCli -WinGetId $manifest.TreeSitterCli.WinGetId -Version $manifest.TreeSitterCli.Version
+            $results.Add($result)
+            if ($result) {
+                Add-RunChange @record -Label $labels[$result.Action] -Text "$($result.Name) $($result.Version)"
+            }
 
             # Step 4: the installed Neovim's own paths (ADR-023). They must be the ones checked in step 0.
             $step = 'step 4 (paths)'
@@ -2985,7 +3027,7 @@ function Invoke-NeovimBootstrap {
             $run.Paths = $paths
 
             if ($preflight.ConfigurationCurrent) {
-                $configurationLines.Add(@('unchanged', "configuration $($paths.Config)"))
+                Add-RunChange @record -Label 'unchanged' -Text "configuration $($paths.Config)"
             }
             else {
                 # Step 5: Neovim must be closed before the first write (FR-34, ADR-025), then the backup approved in
@@ -3006,8 +3048,8 @@ function Invoke-NeovimBootstrap {
                         $label = 'backed up'
                         $backupPath = $backup.Path
                     }
-                    $configurationLines.Add(@($label,
-                            "configuration and plugin data ($($backup.Items -join ', ')) to $($backup.Path)"))
+                    Add-RunChange @record -Label $label `
+                        -Text "configuration and plugin data ($($backup.Items -join ', ')) to $($backup.Path)"
                 }
 
                 # Step 6: deploy into the now empty or new configuration folder.
@@ -3015,7 +3057,7 @@ function Invoke-NeovimBootstrap {
                 $deployment = Install-NeovimConfiguration -ConfigPath $paths.Config -WhatIf:$isWhatIf
                 $label = if ($deployment.Status -eq 'Deployed') { 'deployed' } else { 'would deploy' }
                 $suffix = if ($preflight.BackupNeeded) { '' } else { ' (no backup needed)' }
-                $configurationLines.Add(@($label, "configuration to $($paths.Config)$suffix"))
+                Add-RunChange @record -Label $label -Text "configuration to $($paths.Config)$suffix"
             }
 
             # Step 7: plugins and tools. Each function installs only what is missing or at another version.
@@ -3032,19 +3074,21 @@ function Invoke-NeovimBootstrap {
                 Wait-NeovimClosed -Force:$Force
             }
             $plugins = Invoke-PluginRestore -ConfigPath $paths.Config -DataPath $dataPath -WhatIf:$isWhatIf
-            $tools = Install-MasonTools -DataPath $dataPath -WhatIf:$isWhatIf
-            $parsers = Install-TreeSitterParsers -DataPath $dataPath -WhatIf:$isWhatIf
-            $pluginData = @($plugins, $tools, $parsers)
-            $summary = @(
-                Get-PluginDataSummary -Status $plugins.Status -Kind 'plugins' -Name $plugins.Plugins `
-                    -Otherwise "blink.cmp's prebuilt matcher"
-                Get-PluginDataSummary -Status $tools.Status -Kind 'Mason tools' -Name $tools.Tools -Otherwise 'the registry'
-                Get-PluginDataSummary -Status $parsers.Status -Kind 'tree-sitter parsers' -Name $parsers.Parsers `
-                    -Blocked $parsers.Blocked
-            )
-            foreach ($line in $summary) {
-                $configurationLines.Add(@($line.Label, $line.Text))
+            foreach ($line in Get-PluginDataSummary -Status $plugins.Status -Kind 'plugins' -Name $plugins.Plugins `
+                    -Otherwise "blink.cmp's prebuilt matcher") {
+                Add-RunChange @record -Label $line.Label -Text $line.Text
             }
+            $tools = Install-MasonTools -DataPath $dataPath -WhatIf:$isWhatIf
+            foreach ($line in Get-PluginDataSummary -Status $tools.Status -Kind 'Mason tools' -Name $tools.Tools `
+                    -Otherwise 'the registry') {
+                Add-RunChange @record -Label $line.Label -Text $line.Text
+            }
+            $parsers = Install-TreeSitterParsers -DataPath $dataPath -WhatIf:$isWhatIf
+            foreach ($line in Get-PluginDataSummary -Status $parsers.Status -Kind 'tree-sitter parsers' `
+                    -Name $parsers.Parsers -Blocked $parsers.Blocked) {
+                Add-RunChange @record -Label $line.Label -Text $line.Text
+            }
+            $pluginData = @($plugins, $tools, $parsers)
 
             # Step 8: skipped when step 7 was only previewed, or declined with -Confirm.
             $step = 'step 8 (verification)'
@@ -3053,7 +3097,7 @@ function Invoke-NeovimBootstrap {
                 if (-not $setup.Verified) {
                     throw "Neovim reported problems when it started: $($setup.Problems -join ' / ')"
                 }
-                $configurationLines.Add(@('verified', 'Neovim starts with no errors'))
+                Add-RunChange @record -Label 'verified' -Text 'Neovim starts with no errors'
             }
         }
         catch {
@@ -3083,20 +3127,8 @@ function Invoke-NeovimBootstrap {
             return $run
         }
 
-        $labels = @{ Installed = 'installed'; WouldInstall = 'would install'; Unchanged = 'unchanged' }
         $lines.Add("Release $($manifest.ReleaseVersion)")
-        foreach ($result in $results) {
-            if (-not $result) {
-                continue
-            }
-            $entry = '{0} {1}' -f $result.Name, $result.Version
-            $lines.Add(('  {0,-14} {1}' -f $labels[$result.Action], $entry))
-            Write-BootstrapLog -Path $run.LogPath -Message ('{0} {1}' -f $labels[$result.Action], $entry)
-        }
-        foreach ($configurationLine in $configurationLines) {
-            $lines.Add(('  {0,-14} {1}' -f $configurationLine[0], $configurationLine[1]))
-            Write-BootstrapLog -Path $run.LogPath -Message ('{0} {1}' -f $configurationLine[0], $configurationLine[1])
-        }
+        $lines.AddRange($changes)
         if ($preflight.ConfigurationCurrent -and -not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' }) -and
             -not @($pluginData | Where-Object { $_.Status -ne 'Unchanged' })) {
             $lines.Add('Nothing to change.')

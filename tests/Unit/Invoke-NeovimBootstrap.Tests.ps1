@@ -858,6 +858,55 @@ Describe 'Invoke-NeovimBootstrap' {
             $script:calls | Should -Be $Calls
         }
 
+        It 'logs each change once, when it is made, also when a later step fails (FR-80, #140)' {
+            Add-UserConfiguration
+            Use-InstalledResult
+            Mock -ModuleName NeovimBootstrap Install-Dependency {
+                [pscustomobject] @{ Name = $Dependency.Name; Version = $null; Action = 'Installed' }
+            }
+            Mock -ModuleName NeovimBootstrap Install-Neovim {
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] '0.12.6'; Action = 'Installed' }
+            }
+            Mock -ModuleName NeovimBootstrap Install-TreeSitterCli {
+                [pscustomobject] @{ Name = 'tree-sitter-cli'; Version = [version] '0.27.2'; Action = 'Installed' }
+            }
+            # What the log has at the moment that step 7 installs the Mason tools.
+            Mock -ModuleName NeovimBootstrap Install-MasonTools {
+                $logFile = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\logs')
+                $script:logDuringRun = [System.IO.File]::ReadAllText($logFile.FullName)
+                throw 'sample failure'
+            }
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap -Force }
+
+            $result.ExitCode | Should -Be 1
+            $log = [System.IO.File]::ReadAllText($result.LogPath)
+            $position = 0
+            foreach ($change in 'installed Git 2.56.1', 'installed Python', 'installed Neovim 0.12.6',
+                'installed tree-sitter-cli 0.27.2', 'backed up configuration and plugin data', 'deployed configuration to',
+                'installed plugins: nui.nvim, blink.cmp', 'Failed in step 7') {
+                [regex]::Matches($log, [regex]::Escape($change)).Count | Should -Be 1 -Because "'$change' is logged once"
+                $log.IndexOf($change) | Should -BeGreaterThan $position -Because "'$change' is logged in order"
+                $position = $log.IndexOf($change)
+                if ($change -notlike 'Failed*') {
+                    $script:logDuringRun | Should -BeLike "*$change*" -Because 'it is logged when it is made'
+                }
+            }
+            $log | Should -Not -BeLike '*Mason tools:*'
+        }
+
+        It 'logs each change once in a successful run (FR-80, #140)' {
+            Use-InstalledResult
+
+            $result = InModuleScope NeovimBootstrap { Invoke-NeovimBootstrap }
+
+            $log = [System.IO.File]::ReadAllText($result.LogPath)
+            foreach ($change in 'deployed configuration to', 'installed plugins:', 'installed Mason tools:',
+                'installed tree-sitter parsers:', 'verified Neovim starts') {
+                [regex]::Matches($log, [regex]::Escape($change)).Count | Should -Be 1 -Because "'$change' is logged once"
+            }
+        }
+
         It 'exits 1 and shows what Neovim reported when the setup is not verified' {
             $script:setupResult = [pscustomobject] @{ Verified = $false; Problems = @('first problem', 'second problem') }
 
