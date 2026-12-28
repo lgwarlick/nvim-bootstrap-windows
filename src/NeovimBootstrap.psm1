@@ -866,6 +866,41 @@ function Test-ConfigurationCurrent {
 # Step 5 (ROLLBACK.md, "How backup works"; ADR-028): record, move, verify; on any failure move everything back.
 # Nothing is deleted, and backups are never deleted (FR-62), except the empty folder of a failed backup (ADR-028).
 
+function Get-BackupRoot {
+    <#
+    .SYNOPSIS
+        Returns the folder that holds all backups (ADR-016).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    if (-not $env:LOCALAPPDATA) {
+        throw 'Cannot work out the backup folder: the LOCALAPPDATA environment variable is not set.'
+    }
+    return (Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups')
+}
+
+function Get-BackupFolderPath {
+    <#
+    .SYNOPSIS
+        Returns the path of a run's backup folder, named by the run's start; with -Recovery, of the folder for the
+        partial state that an earlier, interrupted run left (ROLLBACK.md, "Backup layout").
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [datetime] $StartedAt,
+        [switch] $Recovery
+    )
+
+    $name = $StartedAt.ToString('yyyy-MM-ddTHH-mm-ss')
+    if ($Recovery) {
+        $name += '-recovery'
+    }
+    return (Join-Path (Get-BackupRoot) $name)
+}
+
 function Move-BackupDirectory {
     <#
     .SYNOPSIS
@@ -931,6 +966,22 @@ function Write-BackupRunCompleted {
 
     $manifest = Read-BackupManifest -Path $Path
     $manifest | Add-Member -NotePropertyName runCompleted -NotePropertyValue ((Get-Date).ToString('o')) -Force
+    Write-BackupManifest -Path (Join-Path $Path 'manifest.json') -Manifest $manifest
+}
+
+function Write-BackupResolved {
+    <#
+    .SYNOPSIS
+        Records in an interrupted run's backup that a later run recovered from it, so that it no longer counts as
+        interrupted (FR-63; ROLLBACK.md, "manifest.json"). Restore-ConfigurationBackup has set the status.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $manifest = Read-BackupManifest -Path $Path
+    $manifest | Add-Member -NotePropertyName resolvedAt -NotePropertyValue ((Get-Date).ToString('o')) -Force
     Write-BackupManifest -Path (Join-Path $Path 'manifest.json') -Manifest $manifest
 }
 
@@ -1071,6 +1122,10 @@ function New-ConfigurationBackup {
 
     .PARAMETER PreviousNeovimVersion
         The Neovim version found in step 0, or empty if none was installed.
+
+    .PARAMETER Recovery
+        Keep what an interrupted run left: the folder name ends in -recovery, so it is never taken for the backup of
+        a run (FR-63).
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([pscustomobject])]
@@ -1078,7 +1133,8 @@ function New-ConfigurationBackup {
         [Parameter(Mandatory)] [pscustomobject] $Paths,
         [datetime] $StartedAt = (Get-Date),
         [Parameter(Mandatory)] [string] $ReleaseVersion,
-        [AllowNull()] [AllowEmptyString()] [string] $PreviousNeovimVersion
+        [AllowNull()] [AllowEmptyString()] [string] $PreviousNeovimVersion,
+        [switch] $Recovery
     )
 
     $existing = @($Paths.BackupItems | Where-Object { Test-Path -LiteralPath $_.Path -PathType Container })
@@ -1088,7 +1144,7 @@ function New-ConfigurationBackup {
     if (-not $env:LOCALAPPDATA) {
         throw 'Cannot create the backup: the LOCALAPPDATA environment variable is not set.'
     }
-    $backup = Join-Path $env:LOCALAPPDATA ('nvim-bootstrap\backups\' + $StartedAt.ToString('yyyy-MM-ddTHH-mm-ss'))
+    $backup = Get-BackupFolderPath -StartedAt $StartedAt -Recovery:$Recovery
     $names = @($existing | ForEach-Object { $_.Name })
     $result = [pscustomobject] @{
         Path   = $backup
@@ -1393,6 +1449,132 @@ function Restore-ConfigurationBackup {
 
     $result.Status = 'Restored'
     return $result
+}
+
+# --- Interrupted run ------------------------------------------------------------------------------------------------
+# FR-63, ADR-032 (ROLLBACK.md, "Recovery from an interrupted run"): step 0 finds and checks the backup; the recovery
+# itself is Invoke-InterruptedRunRecovery.
+
+function Get-InterruptedBackup {
+    <#
+    .SYNOPSIS
+        Returns the Path and Manifest of the newest backup if its run never finished, or nothing. Reads only.
+
+    .DESCRIPTION
+        Only folders named like a run count, so -recovery folders are left out. A run is unfinished when its manifest
+        has neither runCompleted nor resolvedAt. A folder without a readable manifest and without backed-up files is
+        from a run that stopped before it moved anything, so the one before it is checked. If such a folder does hold
+        backed-up files, nothing says where they belong: that is an error.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+
+    $root = Get-BackupRoot
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+        return
+    }
+    $folders = @(Get-ChildItem -LiteralPath $root -Directory -Force |
+            Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$' } |
+            Sort-Object -Property Name -Descending)
+    foreach ($folder in $folders) {
+        $path = $folder.FullName
+        $manifest = $null
+        $problem = 'it is empty.'
+        try {
+            $manifest = Read-BackupManifest -Path $path
+        }
+        catch {
+            $problem = $_.Exception.Message
+        }
+        if ($manifest) {
+            if ($manifest.PSObject.Properties['runCompleted'] -or $manifest.PSObject.Properties['resolvedAt']) {
+                return
+            }
+            return [pscustomobject] @{ Path = $path; Manifest = $manifest }
+        }
+        if ((Test-Path -LiteralPath (Join-Path $path 'config')) -or (Test-Path -LiteralPath (Join-Path $path 'data'))) {
+            throw ("The backup $path holds files, but its manifest.json cannot be read: $problem See ROLLBACK.md, " +
+                "Manual recovery. To go on without this backup, move its folder out of $root.")
+        }
+    }
+}
+
+function Get-InterruptedRunRecovery {
+    <#
+    .SYNOPSIS
+        Returns what a recovery from an interrupted run would do, or nothing if there is no interrupted run. Throws if
+        its backup cannot be restored. Changes nothing.
+
+    .DESCRIPTION
+        Returns BackupPath, PreviousNeovimVersion (empty if none was installed), Items (Get-RestorePlan), and
+        NeovimAction with InstalledNeovimVersion, which step 0 sets once it knows the installed version: None, Restore,
+        or Keep (WinGet no longer offers the previous version).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+
+    $interrupted = Get-InterruptedBackup
+    if (-not $interrupted) {
+        return
+    }
+    $root = Get-BackupRoot
+    try {
+        $items = @(Get-RestorePlan -Path $interrupted.Path -Manifest $interrupted.Manifest)
+    }
+    catch {
+        throw ("An earlier run was interrupted, and its backup cannot be used to recover: $($_.Exception.Message) See " +
+            "ROLLBACK.md, Manual recovery. To go on without this backup, move its folder out of $root.")
+    }
+    # The partial state is moved next to the backup, and a move works only on the same drive.
+    $elsewhere = @($items | Where-Object {
+            $_.Action -ne 'Leave' -and (Test-Path -LiteralPath $_.Path) -and
+            -not (Test-SameVolume -Path $_.Path -OtherPath $root)
+        } | ForEach-Object { $_.Path })
+    if ($elsewhere.Count -gt 0) {
+        throw ("An earlier run was interrupted; its backup is at $($interrupted.Path). The recovery cannot move these " +
+            "folders, because they are on a different drive from ${root}: $($elsewhere -join ', '). Move them to " +
+            'another place yourself, then run the bootstrapper again.')
+    }
+    [pscustomobject] @{
+        BackupPath             = $interrupted.Path
+        PreviousNeovimVersion  = [string] $interrupted.Manifest.previousNeovimVersion
+        Items                  = $items
+        NeovimAction           = 'None'
+        InstalledNeovimVersion = $null
+    }
+}
+
+function Get-RecoveredItemPath {
+    <#
+    .SYNOPSIS
+        Returns where the content that a backup item will have after the recovery is now: in the interrupted run's
+        backup, or in the live location if the recovery does not touch it. Returns nothing if the item will not exist.
+
+    .PARAMETER Item
+        A backup item (Get-NeovimPath).
+
+    .PARAMETER Recovery
+        The recovery (Get-InterruptedRunRecovery), or empty if there is none.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Item,
+        [AllowNull()] [pscustomobject] $Recovery
+    )
+
+    $planned = $null
+    if ($Recovery) {
+        $planned = $Recovery.Items | Where-Object { $_.Path -eq $Item.Path } | Select-Object -First 1
+    }
+    if (-not $planned -or $planned.Action -eq 'Leave') {
+        return $Item.Path
+    }
+    if ($planned.Action -eq 'Restore') {
+        return (Join-Path $Recovery.BackupPath $planned.BackupPath)
+    }
 }
 
 # --- Deployment -----------------------------------------------------------------------------------------------------
@@ -2952,6 +3134,29 @@ function Confirm-ConfigurationReplace {
     return $PSCmdlet.ShouldContinue($query, 'Replace the Neovim configuration')
 }
 
+function Confirm-InterruptedRunRecovery {
+    <#
+    .SYNOPSIS
+        Asks whether to recover from an interrupted run (FR-63). Returns $true only when the user agrees; in a session
+        that cannot answer a prompt, returns $false without asking.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidShouldContinueWithoutForce', '',
+        Justification = 'FR-63: Invoke-BootstrapPreflight approves with -Force and does not call this prompt then.')]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $BackupPath
+    )
+
+    if (-not (Test-InteractiveSession)) {
+        return $false
+    }
+    $query = ("An earlier run was interrupted. Its backup is at $BackupPath. The configuration, plugin data, and Neovim " +
+        'version from before that run will be restored, and what is there now will be kept in a new backup folder. ' +
+        'Then this run continues. Recover?')
+    return $PSCmdlet.ShouldContinue($query, 'Recover from an interrupted run')
+}
+
 function Confirm-SmartAppControl {
     <#
     .SYNOPSIS
@@ -2990,8 +3195,12 @@ function Test-SameVolume {
 function Invoke-BootstrapPreflight {
     <#
     .SYNOPSIS
-        Step 0: runs every check and approval that does not depend on an install, and returns what steps 1-3 need.
+        Step 0: runs every check and approval that does not depend on an install, and returns what the steps need.
         Changes nothing; any failure is an error.
+
+    .DESCRIPTION
+        After an interrupted run (FR-63), the configuration, plugin data, and Neovim version are judged as the recovery
+        will restore them. DataPath is where the plugin data is now: in the interrupted run's backup, or the live one.
 
     .PARAMETER LogPath
         The run log, or empty for a run without a log.
@@ -3000,11 +3209,11 @@ function Invoke-BootstrapPreflight {
         Approves installing the pinned Neovim over a newer one without a prompt (FR-12).
 
     .PARAMETER Force
-        Approves backing up and replacing an existing configuration without a prompt (FR-33). Never approves a
-        Neovim downgrade.
+        Approves recovering from an interrupted run (FR-63), and backing up and replacing an existing configuration
+        (FR-33), without a prompt. Never approves a Neovim downgrade.
 
     .PARAMETER Preview
-        A -WhatIf run: an approval that would be needed (downgrade, configuration) is reported in Notes instead of
+        A -WhatIf run: an approval that would be needed (recovery, downgrade, configuration) is reported in Notes instead of
         asked, and nothing stops.
     #>
     [CmdletBinding()]
@@ -3027,6 +3236,26 @@ function Invoke-BootstrapPreflight {
     }
     $manifest = Get-ReleaseManifest
     Write-BootstrapLog -Path $LogPath -Message "Release $($manifest.ReleaseVersion)"
+
+    # Interrupted run (FR-63): approved here, recovered after step 0. The checks below judge what the recovery restores.
+    $notes = New-Object System.Collections.Generic.List[string]
+    $recovery = Get-InterruptedRunRecovery
+    if ($recovery) {
+        Write-BootstrapLog -Path $LogPath -Message "An earlier run was interrupted; its backup is at $($recovery.BackupPath)."
+        if ($Force) {
+            Write-BootstrapLog -Path $LogPath -Message 'Recovering from the interrupted run approved by -Force.'
+        }
+        elseif ($Preview) {
+            $notes.Add('Recovering from the interrupted run needs approval: answer the prompt in a real run, or use -Force.')
+        }
+        elseif (Confirm-InterruptedRunRecovery -BackupPath $recovery.BackupPath) {
+            Write-BootstrapLog -Path $LogPath -Message 'Recovering from the interrupted run approved at the prompt.'
+        }
+        else {
+            throw ("An earlier run was interrupted; its backup is at $($recovery.BackupPath). Recovering from it was not " +
+                'approved. Approve it at the prompt, or run again with -Force.')
+        }
+    }
 
     # Shared dependencies (Tier B): all are detected first, so every one below its minimum is reported together.
     $dependencies = New-Object System.Collections.Generic.List[object]
@@ -3052,10 +3281,28 @@ function Invoke-BootstrapPreflight {
         -WarningVariable neovimWarnings
     $neovimText = if ($neovim) { [string] $neovim } else { 'not installed' }
     Write-BootstrapLog -Path $LogPath -Message "Detected Neovim: $neovimText"
+    $neovimInstalled = [bool] $neovim
+    if ($recovery -and $recovery.PreviousNeovimVersion) {
+        $previous = [version] $recovery.PreviousNeovimVersion
+        $recovery.InstalledNeovimVersion = $neovim
+        if (-not $neovim -or (ConvertTo-ComparableVersion $neovim) -ne (ConvertTo-ComparableVersion $previous)) {
+            $package = @{ WinGetId = $manifest.Neovim.WinGetId; Version = $recovery.PreviousNeovimVersion }
+            if (@(Get-UnofferedPackage -Package $package).Count -gt 0) {
+                # Not a reason to stop (ADR-032): step 2 replaces that version anyway.
+                $recovery.NeovimAction = 'Keep'
+            }
+            else {
+                $recovery.NeovimAction = 'Restore'
+                $neovim = $previous
+            }
+        }
+    }
+    elseif ($recovery) {
+        $recovery.InstalledNeovimVersion = $neovim
+    }
     $needsNeovim = -not $neovim -or
         (ConvertTo-ComparableVersion $neovim) -ne (ConvertTo-ComparableVersion $pinnedNeovim)
     $allowDowngrade = $false
-    $notes = New-Object System.Collections.Generic.List[string]
     if ($neovim -and (ConvertTo-ComparableVersion $neovim) -gt (ConvertTo-ComparableVersion $pinnedNeovim)) {
         if ($AllowNeovimDowngrade) {
             $allowDowngrade = $true
@@ -3112,10 +3359,23 @@ function Invoke-BootstrapPreflight {
     }
 
     # Configuration (Phase 04): paths, whether a backup is needed, the drive check, and approval (FR-33).
-    $paths = if ($neovim) { Get-NeovimPath -UseInstalledNeovim } else { Get-NeovimPath }
+    $paths = if ($neovimInstalled) { Get-NeovimPath -UseInstalledNeovim } else { Get-NeovimPath }
     Write-BootstrapLog -Path $LogPath -Message "Configuration folder: $($paths.Config); data folder: $($paths.Data)"
-    $configurationCurrent = Test-ConfigurationCurrent -ConfigPath $paths.Config
-    $existing = @($paths.BackupItems | Where-Object { Test-Path -LiteralPath $_.Path -PathType Container })
+    $configurationCurrent = $false
+    $dataPath = $paths.Data
+    $existing = @(foreach ($item in $paths.BackupItems) {
+            $source = Get-RecoveredItemPath -Item $item -Recovery $recovery
+            if (-not $item.IsConfiguration -and $source -ne $item.Path) {
+                # The recovery restores plugin data; until then it is in the backup, in the same layout.
+                $dataPath = Join-Path $recovery.BackupPath 'data'
+            }
+            if ($source -and (Test-Path -LiteralPath $source -PathType Container)) {
+                $item
+                if ($item.IsConfiguration) {
+                    $configurationCurrent = Test-ConfigurationCurrent -ConfigPath $source
+                }
+            }
+        })
     $existingNames = @($existing | ForEach-Object { $_.Name }) -join ', '
     Write-BootstrapLog -Path $LogPath -Message ("Configuration current: {0}; existing backup items: {1}" -f
         $configurationCurrent, $(if ($existingNames) { $existingNames } else { 'none' }))
@@ -3128,7 +3388,7 @@ function Invoke-BootstrapPreflight {
     # Smart App Control (FR-51, ADR-030): matters only when this run builds a parser. A new configuration always does,
     # because existing plugin data is moved into the backup.
     if ((Test-SmartAppControl) -and
-        (-not $configurationCurrent -or @(Get-OutdatedParser -DataPath $paths.Data).Count -gt 0)) {
+        (-not $configurationCurrent -or @(Get-OutdatedParser -DataPath $dataPath).Count -gt 0)) {
         $message = ('Smart App Control is on. It can block the tree-sitter parsers that this run builds. Files of a ' +
             'blocked language keep the standard highlighting of Neovim.')
         if ($Preview) {
@@ -3151,7 +3411,7 @@ function Invoke-BootstrapPreflight {
 
     $backupApproved = $false
     if ($backupNeeded) {
-        $backupRoot = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups'
+        $backupRoot = Get-BackupRoot
         $elsewhere = @($existing | Where-Object { -not (Test-SameVolume -Path $_.Path -OtherPath $backupRoot) })
         if ($elsewhere.Count -gt 0) {
             throw ("These folders are on a different drive from the backup folder ${backupRoot}: " +
@@ -3186,11 +3446,15 @@ function Invoke-BootstrapPreflight {
     [pscustomobject] @{
         Manifest       = $manifest
         Dependencies   = $dependencies.ToArray()
+        Recovery       = $recovery
         NeovimVersion  = $neovim
+        NeovimNeeded   = $needsNeovim
         AllowDowngrade = $allowDowngrade
         Warnings       = $warnings.ToArray()
         Notes          = $notes.ToArray()
         Paths          = $paths
+        DataPath       = $dataPath
+        ExistingItems  = @($existing | ForEach-Object { $_.Name })
         ConfigurationCurrent = $configurationCurrent
         BackupNeeded   = $backupNeeded
         BackupApproved = $backupApproved
@@ -3352,20 +3616,121 @@ function Invoke-BootstrapRollback {
     }
 }
 
+function Invoke-InterruptedRunRecovery {
+    <#
+    .SYNOPSIS
+        Recovers from an interrupted run (FR-63; ROLLBACK.md, "Recovery from an interrupted run"). Any failure is an
+        error (exit code 2); the next run then recovers again from the same backup.
+
+    .DESCRIPTION
+        Moves what the interrupted run left into a new folder, <timestamp>-recovery, restores its backup and the
+        previous Neovim version, and marks the backup resolved. Approval and all other checks are in step 0. Neovim must
+        be closed: an interactive run waits, an unattended one fails (ADR-025). Every action is added to the summary and
+        the log (FR-80). With -WhatIf, only reports.
+
+    .PARAMETER Recovery
+        The recovery that step 0 checked (Get-InterruptedRunRecovery).
+
+    .PARAMETER StartedAt
+        When this run started; names the recovery folder.
+
+    .PARAMETER ReleaseVersion
+        The release that recovers.
+
+    .PARAMETER WinGetId
+        The Neovim package ID from the release manifest.
+
+    .PARAMETER Force
+        The run is unattended: never wait for Neovim to close.
+
+    .PARAMETER Summary
+        The summary lines so far.
+
+    .PARAMETER LogPath
+        The run log. Empty for a run without a log.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Recovery,
+        [Parameter(Mandatory)] [datetime] $StartedAt,
+        [Parameter(Mandatory)] [string] $ReleaseVersion,
+        [Parameter(Mandatory)] [string] $WinGetId,
+        [switch] $Force,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[string]] $Summary,
+        [AllowEmptyString()] [AllowNull()] [string] $LogPath
+    )
+
+    $record = @{ Summary = $Summary; LogPath = $LogPath }
+    $backup = $Recovery.BackupPath
+    $previous = $Recovery.PreviousNeovimVersion
+    $installed = if ($Recovery.InstalledNeovimVersion) { "Neovim $($Recovery.InstalledNeovimVersion)" } else { 'no Neovim' }
+    # An item that the interrupted backup had not moved yet is the user's own: it stays where it is.
+    $partial = @($Recovery.Items | Where-Object { $_.Action -ne 'Leave' } | ForEach-Object {
+            [pscustomobject] @{
+                Name            = $_.Entry.name
+                Path            = $_.Path
+                BackupPath      = $_.BackupPath
+                IsConfiguration = $_.Entry.name -eq 'config'
+            }
+        })
+
+    if (-not $PSCmdlet.ShouldProcess($backup, 'Keep what the interrupted run left, and restore its backup')) {
+        $left = @($partial | Where-Object { Test-Path -LiteralPath $_.Path -PathType Container } | ForEach-Object { $_.Name })
+        if ($left.Count -gt 0) {
+            Add-RunChange @record -Label 'would keep' -Text ("what the interrupted run left ($($left -join ', ')) in " +
+                (Get-BackupFolderPath -StartedAt $StartedAt -Recovery))
+        }
+        $names = @($Recovery.Items | Where-Object { $_.Action -eq 'Restore' } | ForEach-Object { $_.Entry.name })
+        Add-RunChange @record -Label 'would recover' -Text "configuration and plugin data ($($names -join ', ')) from $backup"
+        if ($Recovery.NeovimAction -eq 'Restore') {
+            Add-RunChange @record -Label 'would recover' -Text "Neovim $previous"
+        }
+        elseif ($Recovery.NeovimAction -eq 'Keep') {
+            Add-RunChange @record -Label 'would keep' -Text "${installed}: WinGet no longer offers $previous"
+        }
+        return
+    }
+
+    # The recovery was approved as a whole in step 0, so -Confirm does not ask again for its parts.
+    Wait-NeovimClosed -Force:$Force
+    $kept = New-ConfigurationBackup -Paths ([pscustomobject] @{ BackupItems = $partial }) -StartedAt $StartedAt `
+        -ReleaseVersion $ReleaseVersion -PreviousNeovimVersion ([string] $Recovery.InstalledNeovimVersion) -Recovery `
+        -Confirm:$false
+    if ($kept) {
+        Add-RunChange @record -Label 'kept' -Text "what the interrupted run left ($($kept.Items -join ', ')) in $($kept.Path)"
+    }
+    $restored = Restore-ConfigurationBackup -Path $backup -Confirm:$false
+    Add-RunChange @record -Label 'recovered' `
+        -Text "configuration and plugin data ($($restored.Items -join ', ')) from $backup"
+    if ($Recovery.NeovimAction -eq 'Restore') {
+        $neovim = Restore-NeovimVersion -WinGetId $WinGetId -PreviousVersion $previous -Confirm:$false
+        $text = "Neovim $($neovim.Version)"
+        if ($neovim.Uninstalled) {
+            $text += ' (the newer version was uninstalled first, because WinGet could not install over it)'
+        }
+        Add-RunChange @record -Label 'recovered' -Text $text
+    }
+    elseif ($Recovery.NeovimAction -eq 'Keep') {
+        Add-RunChange @record -Label 'kept' -Text "${installed}: WinGet no longer offers $previous"
+    }
+    Write-BackupResolved -Path $backup
+}
+
 function Invoke-NeovimBootstrap {
     <#
     .SYNOPSIS
         Runs the bootstrapper's steps in order and returns the exit code, the summary message, and the run state.
 
     .DESCRIPTION
-        Steps 0-8 (ARCHITECTURE.md, "Execution flow"): preflight; shared dependencies, Neovim, and tree-sitter-cli;
+        Steps 0-8 (ARCHITECTURE.md, "Execution flow"): preflight; the recovery, if an earlier run was interrupted
+        (FR-63); shared dependencies, Neovim, and tree-sitter-cli;
         the paths, the Neovim recheck, the backup approved in step 0, and deployment; plugins, Mason tools, and
         tree-sitter parsers; and a check that Neovim starts with no errors. When the configuration is current and the
         plugin data is not, only the plugin data is repaired, after the Neovim recheck. Exit codes (NFR-09): 0
         success, including -WhatIf and "nothing to change"; 1 a step failed and what the run changed was rolled back
         (shared dependencies installed earlier in the run are kept and listed, ADR-028); 2 a step failed and so did the
-        rollback (the backup and log paths are printed for ROLLBACK.md, Manual recovery); 3 stopped in step 0 before
-        changing anything.
+        rollback, or the recovery failed (the backup and log paths are printed for ROLLBACK.md, Manual recovery); 3
+        stopped in step 0 before changing anything.
 
         Each run except -WhatIf writes a log (FR-80) and names it in the summary. A -WhatIf run leaves the session
         PATH as it found it, and says so if detection had changed it.
@@ -3375,8 +3740,8 @@ function Invoke-NeovimBootstrap {
         ConfigurationCurrent, BackupNeeded, and BackupApproved (FR-33).
 
     .PARAMETER Force
-        Approves backing up and replacing an existing configuration without a prompt (FR-33). It never approves a
-        Neovim downgrade.
+        Approves recovering from an interrupted run (FR-63), and backing up and replacing an existing configuration
+        (FR-33), without a prompt. It never approves a Neovim downgrade.
 
     .PARAMETER AllowNeovimDowngrade
         Approves installing the pinned Neovim over a newer one without a prompt (FR-12).
@@ -3440,6 +3805,27 @@ function Invoke-NeovimBootstrap {
         $manifest = $preflight.Manifest
         $record = @{ Summary = $changes; LogPath = $run.LogPath }
 
+        if ($preflight.Recovery) {
+            try {
+                Invoke-InterruptedRunRecovery -Recovery $preflight.Recovery -StartedAt $startedAt -Force:$Force `
+                    -ReleaseVersion $manifest.ReleaseVersion -WinGetId $manifest.Neovim.WinGetId `
+                    -WhatIf:$isWhatIf -Confirm:$false @record
+            }
+            catch {
+                $run.ExitCode = 2
+                $report = @{ Lines = $lines; LogPath = $run.LogPath; Level = 'Error' }
+                Add-RunFailure @report -Text "The recovery from an interrupted run failed: $($_.Exception.Message)"
+                $where = "Nothing was deleted. The backup of the interrupted run is at $($preflight.Recovery.BackupPath)."
+                $recoveryFolder = Get-BackupFolderPath -StartedAt $startedAt -Recovery
+                if (Test-Path -LiteralPath $recoveryFolder) {
+                    $where += " What that run left is in $recoveryFolder."
+                }
+                Add-RunFailure @report -Text ("$where Run the bootstrapper again to repeat the recovery. If it fails " +
+                    'again, see ROLLBACK.md, Manual recovery.')
+                return $run
+            }
+        }
+
         $step = 'step 1 (shared dependencies)'
         $kept = New-Object System.Collections.Generic.List[string]
         try {
@@ -3465,8 +3851,21 @@ function Invoke-NeovimBootstrap {
             $step = 'step 2 (Neovim)'
             $installWarnings = @()
             $neovimUnknown = $true
-            $result = Install-Neovim -WinGetId $manifest.Neovim.WinGetId -Version $manifest.Neovim.Version `
-                -AllowDowngrade:$preflight.AllowDowngrade -WarningVariable installWarnings
+            if ($isWhatIf -and $preflight.Recovery -and $preflight.Recovery.NeovimAction -eq 'Restore') {
+                # The preview did not restore the previous version, so Install-Neovim would judge the wrong one.
+                $action = if ($preflight.NeovimNeeded) { 'WouldInstall' } else { 'Unchanged' }
+                $result = [pscustomobject] @{
+                    Name            = 'Neovim'
+                    WinGetId        = $manifest.Neovim.WinGetId
+                    PreviousVersion = $preflight.NeovimVersion
+                    Version         = [version] $manifest.Neovim.Version
+                    Action          = $action
+                }
+            }
+            else {
+                $result = Install-Neovim -WinGetId $manifest.Neovim.WinGetId -Version $manifest.Neovim.Version `
+                    -AllowDowngrade:$preflight.AllowDowngrade -WarningVariable installWarnings
+            }
             $neovimUnknown = $false
             $neovimChanged = [bool] ($result -and $result.Action -eq 'Installed')
             $results.Add($result)
@@ -3514,9 +3913,19 @@ function Invoke-NeovimBootstrap {
                     if (-not $preflight.BackupApproved -and -not $isWhatIf) {
                         throw 'Backing up the existing configuration was not approved in step 0.'
                     }
-                    $backup = New-ConfigurationBackup -Paths $paths -StartedAt $startedAt `
-                        -ReleaseVersion $manifest.ReleaseVersion -PreviousNeovimVersion ([string] $preflight.NeovimVersion) `
-                        -WhatIf:$isWhatIf
+                    if ($isWhatIf -and $preflight.Recovery) {
+                        # The preview did not restore the items, so they may not be in the live folders.
+                        $backup = [pscustomobject] @{
+                            Path   = Get-BackupFolderPath -StartedAt $startedAt
+                            Status = 'WouldBackUp'
+                            Items  = $preflight.ExistingItems
+                        }
+                    }
+                    else {
+                        $backup = New-ConfigurationBackup -Paths $paths -StartedAt $startedAt `
+                            -ReleaseVersion $manifest.ReleaseVersion `
+                            -PreviousNeovimVersion ([string] $preflight.NeovimVersion) -WhatIf:$isWhatIf
+                    }
                     $label = 'would back up'
                     if ($backup.Status -eq 'verified') {
                         $label = 'backed up'
@@ -3543,7 +3952,11 @@ function Invoke-NeovimBootstrap {
                 # does not exist: the planned backup.
                 $dataPath = $backup.Path
             }
-            elseif (-not $isWhatIf -and $preflight.ConfigurationCurrent -and -not (Test-PluginDataCurrent -DataPath $dataPath)) {
+            elseif ($isWhatIf) {
+                # After an interrupted run, the plugin data that the recovery would restore is still in its backup.
+                $dataPath = $preflight.DataPath
+            }
+            elseif ($preflight.ConfigurationCurrent -and -not (Test-PluginDataCurrent -DataPath $dataPath)) {
                 # Repair mode. Nothing was written yet, so Neovim is checked here (FR-34, ADR-025).
                 Write-BootstrapLog -Path $run.LogPath -Message 'Plugin data is missing or incomplete; repairing it.'
                 Wait-NeovimClosed -Force:$Force
@@ -3622,12 +4035,21 @@ function Invoke-NeovimBootstrap {
             }
 
             if ($run.ExitCode -eq 2) {
-                $where = if ($keptBackup) { "the backup is at $keptBackup. " } else { 'this run made no backup. ' }
-                Add-RunFailure @report -Text "Manual recovery is needed: ${where}See ROLLBACK.md, Manual recovery." -Level Error
+                $text = 'This run made no backup. See ROLLBACK.md, Manual recovery.'
+                if ($keptBackup) {
+                    # The backup has no runCompleted, so the next run recovers from it (FR-63).
+                    $text = ("The backup is at $keptBackup. Run the bootstrapper again to recover from it. If that also " +
+                        'fails, see ROLLBACK.md, Manual recovery.')
+                }
+                Add-RunFailure @report -Text $text -Level Error
             }
             if ($writesWithoutBackup) {
                 Add-RunFailure @report -Text ('There was nothing to replace, so this run made no backup. The configuration ' +
                     'and plugin data it had already installed were left in place; the next run continues from there.')
+            }
+            if ($preflight.Recovery -and -not $isWhatIf) {
+                Add-RunFailure @report -Text ('The recovery from the interrupted run was completed and is kept (backup ' +
+                    "$($preflight.Recovery.BackupPath)).")
             }
             if ($treeSitterInstalled) {
                 Add-RunFailure @report -Text "tree-sitter-cli $treeSitterInstalled, installed in this run, was kept."
@@ -3640,7 +4062,8 @@ function Invoke-NeovimBootstrap {
 
         $lines.Add("Release $($manifest.ReleaseVersion)")
         $lines.AddRange($changes)
-        if ($preflight.ConfigurationCurrent -and -not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' }) -and
+        if ($preflight.ConfigurationCurrent -and -not $preflight.Recovery -and
+            -not @($results | Where-Object { $_ -and $_.Action -ne 'Unchanged' }) -and
             -not @($pluginData | Where-Object { $_.Status -ne 'Unchanged' })) {
             $lines.Add('Nothing to change.')
         }
