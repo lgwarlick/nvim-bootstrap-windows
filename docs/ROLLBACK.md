@@ -57,6 +57,7 @@ Live locations come from Neovim's `stdpath()` (ARCHITECTURE.md, Path resolution)
 │   │   │   ├── mason\
 │   │   │   └── site\parser\, site\queries\
 │   │   └── failed\                   only if a restore happened: the failed run's files, kept for diagnosis
+│   │       └── 2026-11-25T14-09-30\  one folder per restore, laid out like the backup (config\, data\)
 │   └── 2026-11-26T09-10-11-recovery\ only after an interrupted run: the partial state it left (FR-63)
 └── logs\
     └── 2026-11-25T14-03-07.log       run log for the same run (FR-80)
@@ -71,6 +72,7 @@ Live locations come from Neovim's `stdpath()` (ARCHITECTURE.md, Path resolution)
 | `bootstrapperRelease` | Release that made the backup, e.g. `1.0.0` |
 | `previousNeovimVersion` | Neovim version found before the run, or `null` if none was installed |
 | `items` | One entry per backed-up item: name, original path, whether it existed, file list |
+| `leftInPlace` (per item) | `true` if a restore found that the interrupted backup had never moved this item, so it was left where it was; absent otherwise |
 | `files` (per item) | Relative path and size of every file; SHA-256 hash for configuration files |
 | `status` | `created` → `verified` → (`restored` if a rollback or a recovery used it) |
 | `runCompleted` | Timestamp set when the run that made this backup finishes (success or completed rollback); absent if the run was interrupted or its rollback failed (FR-63) |
@@ -104,7 +106,7 @@ code 2 before changing anything (ADR-025). The same check comes before reinstall
 steps 2–5.
 
 1. **Set aside the failed state.** Move whatever the failed run created in each live location into the backup's
-   `failed\` folder.
+   `failed\` folder, in a new folder named after the time of the restore.
 2. **Copy back.** Copy each backed-up item to its live location. A copy, not a move, so the backup stays complete
    and can be used again.
 3. **Verify** the restored files against the manifest.
@@ -171,7 +173,14 @@ for when that also fails, or to return to an earlier state at any time:
 6. Start Neovim and confirm it loads.
 
 The module's `Restore-ConfigurationBackup` function performs steps 3–4 for a given backup folder and supports
-`-WhatIf`.
+`-WhatIf`. It checks the backup first, and changes nothing if the backup is damaged or Neovim is running. The replaced
+files go into the backup's `failed\` folder. From the folder of the release, in Windows PowerShell:
+
+```powershell
+Import-Module .\src\NeovimBootstrap.psd1
+Restore-ConfigurationBackup -Path "$env:LOCALAPPDATA\nvim-bootstrap\backups\<timestamp>" -WhatIf   # preview
+Restore-ConfigurationBackup -Path "$env:LOCALAPPDATA\nvim-bootstrap\backups\<timestamp>"
+```
 
 ## Open questions
 

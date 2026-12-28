@@ -872,7 +872,7 @@ function Write-BackupManifest {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Path,
-        [Parameter(Mandatory)] [System.Collections.IDictionary] $Manifest
+        [Parameter(Mandatory)] [object] $Manifest
     )
 
     $json = ConvertTo-Json -InputObject $Manifest -Depth 8
@@ -1158,6 +1158,203 @@ function New-ConfigurationBackup {
     $manifest.status = 'verified'
     Write-BackupManifest -Path $manifestPath -Manifest $manifest
     $result.Status = 'verified'
+    return $result
+}
+
+# --- Restore --------------------------------------------------------------------------------------------------------
+# ROLLBACK.md, "How restore works", steps 1-3 and 5 (FR-60; ADR-028): set the failed state aside, copy the backup back,
+# verify, record. Nothing is deleted, and the backup stays complete.
+
+function Copy-BackupDirectory {
+    <#
+    .SYNOPSIS
+        Copies a folder with everything in it, empty folders included (Git needs them). Never overwrites a file.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Source,
+        [Parameter(Mandatory)] [string] $Destination
+    )
+
+    [void] [System.IO.Directory]::CreateDirectory($Destination)
+    foreach ($file in [System.IO.Directory]::GetFiles($Source)) {
+        [System.IO.File]::Copy($file, (Join-Path $Destination (Split-Path -Leaf $file)), $false)
+    }
+    foreach ($folder in [System.IO.Directory]::GetDirectories($Source)) {
+        Copy-BackupDirectory -Source $folder -Destination (Join-Path $Destination (Split-Path -Leaf $folder))
+    }
+}
+
+function Get-RestorePlan {
+    <#
+    .SYNOPSIS
+        Checks a backup and returns what a restore does with each item. Throws if the backup cannot be restored.
+        Changes nothing.
+
+    .DESCRIPTION
+        Returns one object per manifest item: Entry (the manifest item), Path (live location), BackupPath (full path in
+        the backup), and Action:
+
+        - Restore: replace the live folder with the copy in the backup.
+        - Clear: the item did not exist before the run; set aside what is there now.
+        - Leave: the run was interrupted during the backup, before this item was moved. The live folder is the user's
+          original (ROLLBACK.md, "Recovery from an interrupted run").
+
+    .PARAMETER Path
+        The backup folder.
+
+    .PARAMETER Manifest
+        Its manifest (Read-BackupManifest).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [pscustomobject] $Manifest
+    )
+
+    if ($Manifest.schemaVersion -ne 1) {
+        throw "Cannot restore ${Path}: its manifest has schemaVersion $($Manifest.schemaVersion), and only 1 is supported."
+    }
+    $problems = New-Object System.Collections.Generic.List[string]
+    $plan = foreach ($entry in @($Manifest.items)) {
+        $definition = $script:BackupItemDefinitions | Where-Object { $_.Name -eq $entry.name }
+        if (-not $definition) {
+            $problems.Add("The manifest lists an unknown item '$($entry.name)'.")
+            continue
+        }
+        $root = Join-Path $Path $definition.BackupPath
+        $inBackup = Test-Path -LiteralPath $root -PathType Container
+        # A first restore sets the status to restored, so it marks these items for the next one (leftInPlace).
+        $neverMoved = -not $inBackup -and ($Manifest.status -eq 'created' -or $entry.PSObject.Properties['leftInPlace'])
+        if ($neverMoved) {
+            $action = 'Leave'
+            if ($entry.existed -and -not (Test-Path -LiteralPath $entry.originalPath -PathType Container)) {
+                $problems.Add("$($entry.name): the folder is missing from the backup and from $($entry.originalPath).")
+            }
+        }
+        elseif (-not $entry.existed) {
+            $action = 'Clear'
+        }
+        else {
+            $action = 'Restore'
+            if (-not $inBackup) {
+                $problems.Add("$($entry.name): the folder is missing from the backup.")
+            }
+            else {
+                foreach ($problem in Get-BackupFileProblem -ItemName $entry.name -Root $root -Files @($entry.files)) {
+                    $problems.Add($problem)
+                }
+            }
+        }
+        [pscustomobject] @{
+            Entry      = $entry
+            Path       = $entry.originalPath
+            BackupPath = $definition.BackupPath
+            Action     = $action
+        }
+    }
+    if ($problems.Count -gt 0) {
+        throw "Cannot restore ${Path}: $($problems -join ' ') Nothing was changed."
+    }
+    return $plan
+}
+
+function Restore-ConfigurationBackup {
+    <#
+    .SYNOPSIS
+        Restores the configuration and plugin data from a backup (ROLLBACK.md, "How restore works"; FR-60).
+
+    .DESCRIPTION
+        Checks the backup first, and changes nothing if it is damaged or if Neovim is running. Then moves what is in
+        each live location into a new folder, failed\<timestamp>, inside the backup, copies the backup back, verifies
+        the copies against the manifest, and sets the manifest's status to restored. Nothing is deleted and the backup
+        stays complete, so it can be restored again with the same result.
+
+        It does not change the installed Neovim version (Restore-NeovimVersion).
+
+        Returns Path, Status (Restored, or WouldRestore with -WhatIf), Items (the names copied back), and FailedPath
+        (where the replaced files are; empty if there were none). A failure after the first change throws an error
+        whose exception Data holds BackupPath and FailedPath. Fix the cause and run the restore again.
+
+    .PARAMETER Path
+        The backup folder, for example %LOCALAPPDATA%\nvim-bootstrap\backups\2026-11-25T14-03-07.
+
+    .EXAMPLE
+        Restore-ConfigurationBackup -Path "$env:LOCALAPPDATA\nvim-bootstrap\backups\2026-11-25T14-03-07" -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    # .NET resolves a relative path against the process's folder, not PowerShell's location.
+    $backup = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($Path).TrimEnd('\')
+    if (Test-NeovimRunning) {
+        throw 'Cannot restore the backup: Neovim is running. Close every Neovim window and try again. Nothing was changed.'
+    }
+    $manifest = Read-BackupManifest -Path $backup
+    $plan = @(Get-RestorePlan -Path $backup -Manifest $manifest)
+    $restore = @($plan | Where-Object { $_.Action -eq 'Restore' })
+    $setAside = @($plan | Where-Object { $_.Action -ne 'Leave' -and (Test-Path -LiteralPath $_.Path) })
+
+    $failedPath = $null
+    if ($setAside.Count -gt 0) {
+        # One folder per restore: an earlier one keeps its files.
+        $base = Join-Path $backup ('failed\' + (Get-Date).ToString('yyyy-MM-ddTHH-mm-ss'))
+        $failedPath = $base
+        for ($number = 2; Test-Path -LiteralPath $failedPath; $number++) {
+            $failedPath = "$base-$number"
+        }
+    }
+    $result = [pscustomobject] @{
+        Path       = $backup
+        Status     = 'WouldRestore'
+        Items      = @($restore | ForEach-Object { $_.Entry.name })
+        FailedPath = $failedPath
+    }
+    $actions = @(
+        if ($setAside.Count -gt 0) { "Move the current $(@($setAside | ForEach-Object { $_.Entry.name }) -join ', ') to $failedPath" }
+        if ($restore.Count -gt 0) { "Copy back $($result.Items -join ', ')" }
+        if ($setAside.Count -eq 0 -and $restore.Count -eq 0) { 'Mark as restored' }
+    )
+    if (-not $PSCmdlet.ShouldProcess($backup, $actions -join '; ')) {
+        return $result
+    }
+
+    try {
+        foreach ($item in $setAside) {
+            Move-BackupDirectory -Source $item.Path -Destination (Join-Path $failedPath $item.BackupPath)
+        }
+        foreach ($item in $restore) {
+            Copy-BackupDirectory -Source (Join-Path $backup $item.BackupPath) -Destination $item.Path
+        }
+        $problems = @(foreach ($item in $restore) {
+                Get-BackupFileProblem -ItemName $item.Entry.name -Root $item.Path -Files @($item.Entry.files)
+            })
+        if ($problems.Count -gt 0) {
+            throw "The restored files do not match the backup: $($problems -join ' ')"
+        }
+
+        foreach ($item in $plan | Where-Object { $_.Action -eq 'Leave' }) {
+            $item.Entry | Add-Member -NotePropertyName leftInPlace -NotePropertyValue $true -Force
+        }
+        $manifest.status = 'restored'
+        Write-BackupManifest -Path (Join-Path $backup 'manifest.json') -Manifest $manifest
+    }
+    catch {
+        $message = "Restore failed: $($_.Exception.Message) Nothing was deleted; the backup is at $backup"
+        if ($failedPath) {
+            $message += ", and files that were already moved out of the way are in $failedPath"
+        }
+        $exception = New-Object System.InvalidOperationException "$message.", $_.Exception
+        $exception.Data['BackupPath'] = $backup
+        $exception.Data['FailedPath'] = $failedPath
+        throw $exception
+    }
+
+    $result.Status = 'Restored'
     return $result
 }
 
