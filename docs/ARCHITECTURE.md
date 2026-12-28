@@ -38,6 +38,7 @@ How the bootstrapper is built. What it must do is in [REQUIREMENTS.md](REQUIREME
 | `tests/Fixtures/` | Sample configs, sample PowerShell/Terraform/YAML files |
 | `tests/EndToEnd/` | Real end-to-end tests run in Windows Sandbox (ADR-021) |
 | `.github/workflows/pull-request.yml` | Runs validation and the Unit and Integration suites on every pull request (ADR-026) |
+| `.github/workflows/module-cache.yml` | Fills the cache of Pester and PSScriptAnalyzer on `main` that the pull request checks use |
 | `azure-pipelines.yml` | Release pipeline (owned by the project owner; ADR-022) |
 | `docs/UPGRADING.md` | Upgrade guide, one section per major version |
 
