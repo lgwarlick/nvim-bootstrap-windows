@@ -43,6 +43,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-032](#adr-032-recover-from-an-interrupted-run-automatically) | Recover from an interrupted run automatically | Accepted |
 | [ADR-033](#adr-033-back-up-the-parser-revision-files) | Back up the parser revision files | Accepted |
 | [ADR-034](#adr-034-what-a-failed-run-leaves-in-place) | What a failed run leaves in place | Accepted |
+| [ADR-035](#adr-035-the-windows-build-of-end-to-end-results) | The Windows build of end-to-end results | Accepted |
 
 ---
 
@@ -274,7 +275,8 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 
 ## ADR-021: Windows Sandbox for end-to-end tests
 
-- **Status:** Accepted (2026-11-25)
+- **Status:** Accepted (2026-11-25). Its last consequence, that the sandbox matches the Windows build of the reference
+  test device, is superseded by [ADR-035](#adr-035-the-windows-build-of-end-to-end-results).
 - **Context:** Some behavior can only be proven with real installs: a fresh-machine run, a real Neovim downgrade and
   rollback, and interrupted runs. AGENTS.md forbids destructive integration tests on the host. The reference test
   device (Windows 11 Pro, hypervisor running) supports Windows Sandbox, and is the test device for future releases.
@@ -549,3 +551,16 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
   second case, a user who had another tree-sitter-cli version keeps the release's version after a failed run; the
   bootstrapper uses the program only to build parsers. Rejected: moving the files into a new folder under `backups\` and
   reinstalling the previous tree-sitter-cli (more rollback steps that can fail themselves, for little gain).
+
+## ADR-035: The Windows build of end-to-end results
+
+- **Status:** Accepted (2026-12-28). Supersedes the last consequence of
+  [ADR-021](#adr-021-windows-sandbox-for-end-to-end-tests). Decided in issue #185.
+- **Context:** ADR-021 says that Windows Sandbox uses the host's Windows build and so matches the reference test device.
+  The first real runs showed otherwise: the sandbox reports build 26100, and the device reports build 26300.
+- **Decision:** An end-to-end result counts for the Windows build that the sandbox reports, which is recorded in the
+  `result.json` of each run. The build of the reference test device is covered by the release compatibility check, which
+  runs on the device itself. Everything else in ADR-021 is unchanged.
+- **Consequences:** Evidence from end-to-end tests names its Windows build. Real installs, downgrades, and rollbacks are
+  not tested on the device's own build when the two differ. Rejected: first investigating whether the sandbox can run
+  the device's build.
