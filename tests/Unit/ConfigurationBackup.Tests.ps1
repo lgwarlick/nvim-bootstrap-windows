@@ -525,3 +525,87 @@ Describe 'Restore-ConfigurationBackup' {
         (Get-Module NeovimBootstrap).ExportedFunctions.Keys | Should -Contain 'Restore-ConfigurationBackup'
     }
 }
+
+Describe 'A backup with paths over 260 characters' {
+    # Mason packages contain deep folders. Their paths fit in the data folder, but not in the longer backup folder.
+    BeforeEach {
+        $sandbox = Enter-TestSandbox -TestDrivePath $TestDrive
+        $paths = InModuleScope NeovimBootstrap { Get-NeovimPath }
+        Assert-TestSandbox -TestDrivePath $TestDrive -Path $paths.Config, $paths.Data
+        Mock -ModuleName NeovimBootstrap Test-NeovimRunning { $false }
+
+        # The live folder is as long as it can be without the prefix (247 characters); the backup is over the limit.
+        $mason = ($paths.BackupItems | Where-Object { $_.Name -eq 'mason' }).Path
+        $folder = 'packages\' + ('d' * 60)
+        $folder += '\' + ('e' * (247 - "$mason\$folder\".Length))
+        Write-TestFile -Root $mason -RelativePath "$folder\a.js" -Content 'module'
+        Write-TestFile -Root $paths.Config -RelativePath 'init.lua' -Content "-- mine`n"
+        $before = Get-TreeSnapshot -Path $mason
+
+        $backup = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap\backups\2026-11-25T14-03-07'
+        $longFile = "$backup\data\mason\$folder\a.js"
+        $longFile.Length | Should -BeGreaterThan 260
+    }
+
+    AfterEach {
+        # Pester cannot delete paths this long; the prefix \\?\ turns the limit off.
+        $created = Join-Path $env:LOCALAPPDATA 'nvim-bootstrap'
+        Assert-TestSandbox -TestDrivePath $TestDrive -Path $created
+        if (Test-Path -LiteralPath $created) {
+            [System.IO.Directory]::Delete("\\?\$created", $true)
+        }
+        Exit-TestSandbox -Sandbox $sandbox
+    }
+
+    It 'is made and verified (FR-32)' {
+        (Invoke-Backup).Status | Should -Be 'verified'
+
+        [System.IO.File]::ReadAllText("\\?\$longFile") | Should -Be 'module'
+        $mason | Should -Not -Exist
+    }
+
+    It 'is found damaged when such a file changed size' {
+        Invoke-Backup | Out-Null
+        [System.IO.File]::WriteAllText("\\?\$longFile", 'changed module')
+
+        $check = InModuleScope NeovimBootstrap -Parameters @{ Backup = $backup } {
+            param($Backup) Test-ConfigurationBackup -Path $Backup
+        }
+
+        $check.Verified | Should -BeFalse
+        $check.Problems | Should -Be "mason: $folder\a.js has a different size."
+    }
+
+    It 'is restored, also when run again (FR-60)' {
+        Invoke-Backup | Out-Null
+
+        foreach ($run in 1, 2) {
+            (Restore-ConfigurationBackup -Path $backup).Status | Should -Be 'Restored'
+            Get-TreeSnapshot -Path $mason | Should -Be $before
+        }
+        [System.IO.File]::Exists("\\?\$longFile") | Should -BeTrue
+    }
+
+    It 'lists such files with their relative path, size, and hash' {
+        Invoke-Backup | Out-Null
+
+        $files = @(InModuleScope NeovimBootstrap -Parameters @{ Root = "$backup\data\mason" } {
+                param($Root) Get-FileHashList -Path $Root
+            })
+
+        '{0}|{1}|{2}' -f $files[0].RelativePath, $files[0].Size, $files[0].Sha256 | Should -Be $before
+    }
+}
+
+Describe 'ConvertTo-LongPath' {
+    It 'turns <Path> into <Expected>' -ForEach @(
+        @{ Path = 'C:\data\nvim'; Expected = '\\?\C:\data\nvim' }
+        @{ Path = 'C:\data\.\nvim\..\mason'; Expected = '\\?\C:\data\mason' }
+        @{ Path = '\\server\share\nvim'; Expected = '\\?\UNC\server\share\nvim' }
+        @{ Path = '\\?\C:\data'; Expected = '\\?\C:\data' }
+    ) {
+        InModuleScope NeovimBootstrap -Parameters @{ Path = $Path } {
+            param($Path) ConvertTo-LongPath -Path $Path
+        } | Should -Be $Expected
+    }
+}
