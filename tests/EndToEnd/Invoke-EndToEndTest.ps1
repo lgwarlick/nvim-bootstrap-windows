@@ -58,6 +58,7 @@ try {
     $file = Join-Path $results 'sandbox.wsb'
     [System.IO.File]::WriteAllText($file, $configuration)
     Write-Information -MessageData "Running $Scenario in Windows Sandbox. Results: $results" -InformationAction Continue
+    Set-KeepAwake -Enabled $true
     Start-Process -FilePath $program -ArgumentList "`"$file`""
     $result = Wait-SandboxResult -ResultPath $results -TimeoutSeconds ($TimeoutMinutes * 60)
     # Wait for the shutdown too, so that the next run can start at once.
@@ -68,6 +69,11 @@ try {
 catch {
     $Host.UI.WriteErrorLine($_.Exception.Message)
     exit 2
+}
+finally {
+    if (Get-Command -Name Set-KeepAwake -ErrorAction SilentlyContinue) {
+        Set-KeepAwake -Enabled $false
+    }
 }
 
 Write-Information -MessageData ($result | Format-List | Out-String).Trim() -InformationAction Continue

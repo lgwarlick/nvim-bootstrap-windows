@@ -37,9 +37,12 @@ $result = [ordered] @{
             [Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     WinGet       = $null
+    # The state before it was turned off.
+    SmartAppControl = $null
 }
 Start-Transcript -Path (Join-Path $folders.Results 'setup.log') | Out-Null
 try {
+    $result.SmartAppControl = Disable-SmartAppControl
     $result.WinGet = Install-WinGetPackage -CachePath $folders.Cache
     $outcome = & (Get-ScenarioPath -Name $Scenario) -RepositoryPath $folders.Repository -ResultPath $folders.Results
     $result.ExitCode = $outcome.ExitCode

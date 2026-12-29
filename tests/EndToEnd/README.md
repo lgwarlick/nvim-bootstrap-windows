@@ -42,7 +42,7 @@ Each run has its own folder, `TestResults\EndToEnd\<time>-<scenario>`, which Git
 
 | File | Contents |
 |---|---|
-| `result.json` | Whether the scenario passed, the problems, the exit code, and the Windows and WinGet versions |
+| `result.json` | Whether the scenario passed, the problems, the exit code, the Windows and WinGet versions, and the state of Smart App Control before it was turned off |
 | `<run>.txt`, `<run>-errors.txt` | The output of each run of the bootstrapper, such as `1-install.txt` |
 | `logs\` | The bootstrapper's run logs. A `-WhatIf` run writes none |
 | `setup.log` | What happened in the sandbox before and after the scenario |
@@ -52,9 +52,10 @@ Each run has its own folder, `TestResults\EndToEnd\<time>-<scenario>`, which Git
 
 1. `Invoke-EndToEndTest.ps1` runs on the host. It downloads WinGet and creates the `.wsb` file, which needs full paths
    and is therefore not in the repository. The file maps the repository and the download read-only, and the result
-   folder writable.
-2. `Initialize-Sandbox.ps1` runs in the sandbox at logon. It installs WinGet, runs the scenario, and writes the
-   results. It stops at once if it is not in Windows Sandbox.
+   folder writable. It keeps this machine awake until the scenario ends, because standby pauses the sandbox.
+2. `Initialize-Sandbox.ps1` runs in the sandbox at logon. It turns Smart App Control off there, because it can block Git
+   and then an install never ends (#195), and installs WinGet. Then it runs the scenario and
+   writes the results. It stops at once if it is not in Windows Sandbox.
 3. `Scenarios\<name>.ps1` is the scenario. It gets `-RepositoryPath` and `-ResultPath`, runs the bootstrapper with
    `Invoke-Bootstrapper`, and returns an object with `ExitCode` and `Problems`; no problems means it passed.
 

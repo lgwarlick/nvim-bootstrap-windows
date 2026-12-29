@@ -181,6 +181,34 @@ function Test-SandboxOpen {
     return (@(Get-Process -Name $names -ErrorAction SilentlyContinue).Count -gt 0)
 }
 
+function Set-KeepAwake {
+    <#
+    .SYNOPSIS
+        Keeps this machine and its display on while a scenario runs. Standby would pause the sandbox.
+
+    .DESCRIPTION
+        A request to Windows, not a setting: it ends with -Enabled $false or with this PowerShell session.
+
+    .PARAMETER Enabled
+        $true to stay awake, $false to take the request back.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Changes no setting; Windows drops the request when the session ends.')]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [bool] $Enabled
+    )
+
+    $type = Add-Type -Namespace NvimBootstrap -Name Power -PassThru -MemberDefinition (
+        '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);')
+    # ES_CONTINUOUS, and with it ES_SYSTEM_REQUIRED and ES_DISPLAY_REQUIRED.
+    $flags = if ($Enabled) { 0x80000003L } else { 0x80000000L }
+    $script:PreviousPowerRequest = $type::SetThreadExecutionState([uint32] $flags)
+    if ($script:PreviousPowerRequest -eq 0) {
+        throw 'Windows refused the request to stay awake.'
+    }
+}
+
 function Wait-SandboxClosed {
     <#
     .SYNOPSIS
@@ -255,6 +283,48 @@ function Assert-Sandbox {
     if ($account -ne 'WDAGUtilityAccount' -or -not (Test-Path -LiteralPath $script:SandboxFolders.Results)) {
         throw 'This runs only in Windows Sandbox (ADR-021). Start it on the host with Invoke-EndToEndTest.ps1.'
     }
+}
+
+function Update-CodeIntegrityPolicy {
+    <#
+    .SYNOPSIS
+        Makes Windows apply a changed Smart App Control state without a restart.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Works only in Windows Sandbox, which is discarded anyway.')]
+    [CmdletBinding()]
+    param()
+
+    Assert-Sandbox
+    $output = & "$env:SystemRoot\System32\CiTool.exe" --refresh --json
+    if ($LASTEXITCODE -ne 0) {
+        throw "CiTool.exe --refresh failed with exit code ${LASTEXITCODE}: $output"
+    }
+}
+
+function Disable-SmartAppControl {
+    <#
+    .SYNOPSIS
+        Turns Smart App Control off in the sandbox, and returns the state it had: Off, On, or Evaluation.
+
+    .DESCRIPTION
+        The state differs between sandboxes. When it is on, Windows can block Git, and the install of Git never ends
+        (#195). The release compatibility check runs with it off too (COMPATIBILITY.md). This changes the registry of the
+        sandbox, which is discarded; it never runs on the host.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    Assert-Sandbox
+    $key = @{ LiteralPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'; Name = 'VerifiedAndReputablePolicyState' }
+    $value = Get-ItemProperty @key -ErrorAction SilentlyContinue
+    if (-not $value -or $value.VerifiedAndReputablePolicyState -eq 0) {
+        return 'Off'
+    }
+    Set-ItemProperty @key -Value 0
+    Update-CodeIntegrityPolicy
+    if ($value.VerifiedAndReputablePolicyState -eq 1) { 'On' } else { 'Evaluation' }
 }
 
 function Install-WinGetPackage {
@@ -552,4 +622,5 @@ function Stop-Sandbox {
 
 Export-ModuleMember -Function Get-SandboxFolder, Get-ScenarioPath, New-SandboxConfiguration, Save-WinGetPackage,
     Test-SandboxOpen, Wait-SandboxClosed, Wait-SandboxResult, Assert-Sandbox, Install-WinGetPackage, Get-MachineCommand,
-    Invoke-Bootstrapper, Get-RunProblem, Get-InstallProblem, Write-SandboxResult, Stop-Sandbox
+    Invoke-Bootstrapper, Get-RunProblem, Get-InstallProblem, Write-SandboxResult, Stop-Sandbox, Set-KeepAwake,
+    Disable-SmartAppControl

@@ -52,6 +52,7 @@ Describe 'The guard against running on the host' {
     It 'stops <Command> outside Windows Sandbox, before it does anything' -ForEach @(
         @{ Command = 'Install-WinGetPackage'; Arguments = @{ CachePath = 'X:\cache' }; Uses = 'Add-AppxPackage' }
         @{ Command = 'Invoke-Bootstrapper'; Arguments = @{ SourcePath = 'X:\src'; ResultPath = 'X:\results' }; Uses = 'Start-Process' }
+        @{ Command = 'Disable-SmartAppControl'; Arguments = @{}; Uses = 'Set-ItemProperty' }
         @{ Command = 'Stop-Sandbox'; Arguments = @{}; Uses = 'Stop-Computer' }
     ) {
         Mock -ModuleName EndToEnd $Uses { }
@@ -67,6 +68,49 @@ Describe 'The guard against running on the host' {
         $commands = @($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true) |
                 ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -notin 'Set-StrictMode', 'Join-Path' })
         $commands[0..1] | Should -Be 'Import-Module', 'Assert-Sandbox'
+    }
+}
+
+Describe 'Disable-SmartAppControl' {
+    BeforeEach {
+        $script:state = 1
+        Mock -ModuleName EndToEnd Assert-Sandbox { }
+        Mock -ModuleName EndToEnd Get-ItemProperty { [pscustomobject] @{ VerifiedAndReputablePolicyState = $script:state } }
+        Mock -ModuleName EndToEnd Set-ItemProperty { $script:state = $Value }
+        Mock -ModuleName EndToEnd Update-CodeIntegrityPolicy { }
+    }
+
+    It 'turns it off, applies that, and returns the state it had: <Name>' -ForEach @(
+        @{ State = 1; Name = 'On' }
+        @{ State = 2; Name = 'Evaluation' }
+    ) {
+        $script:state = $State
+
+        Disable-SmartAppControl | Should -Be $Name
+
+        $script:state | Should -Be 0
+        Should -Invoke -ModuleName EndToEnd Update-CodeIntegrityPolicy -Times 1 -Exactly
+    }
+
+    It 'changes nothing when it is off' {
+        $script:state = 0
+
+        Disable-SmartAppControl | Should -Be 'Off'
+
+        Should -Invoke -ModuleName EndToEnd Set-ItemProperty -Times 0 -Exactly
+    }
+}
+
+Describe 'Set-KeepAwake' {
+    AfterEach { Set-KeepAwake -Enabled $false }
+
+    It 'asks Windows to stay awake, and takes that back' {
+        # Windows returns the previous request: ES_CONTINUOUS, with the system and display flags while enabled.
+        Set-KeepAwake -Enabled $true
+        InModuleScope EndToEnd { $script:PreviousPowerRequest } | Should -Be 0x80000000L
+
+        Set-KeepAwake -Enabled $false
+        InModuleScope EndToEnd { $script:PreviousPowerRequest } | Should -Be 0x80000003L
     }
 }
 
