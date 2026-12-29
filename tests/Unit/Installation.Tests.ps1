@@ -529,7 +529,7 @@ Describe 'Restore-NeovimVersion' {
         $script:cleanInstallWorks = $false
 
         { Invoke-Restore } |
-            Should -Throw '*0x8A150008*not installed*winget install --id Neovim.Neovim --exact --version 0.11.5*'
+            Should -Throw '*0x8A150008*not installed*winget install --id Neovim.Neovim --exact --version 0.11.5 --source winget*'
     }
 
     It 'leaves the new Neovim in place when none was installed before the run' {

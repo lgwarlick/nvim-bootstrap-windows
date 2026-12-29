@@ -2854,7 +2854,7 @@ function Restore-NeovimVersion {
         }
         catch {
             throw ("Cannot restore Neovim ${previous}: $($_.Exception.Message) Neovim is now not installed. To install " +
-                "it: winget install --id $WinGetId --exact --version $PreviousVersion --scope machine")
+                "it: winget install --id $WinGetId --exact --version $PreviousVersion --source winget --scope machine")
         }
         Update-SessionPath -Confirm:$false
         $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
