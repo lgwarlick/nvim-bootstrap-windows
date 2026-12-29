@@ -317,6 +317,81 @@ Describe 'Install-Neovim' {
         $result.Action | Should -Be 'WouldInstall'
         Should -Invoke -ModuleName NeovimBootstrap Invoke-WinGet -Times 0 -Exactly -ParameterFilter { $Command -eq 'install' }
     }
+
+    Context 'when WinGet refuses to install over the newer version (ROLLBACK.md, "Observed behavior")' {
+        BeforeAll {
+            function Invoke-Downgrade {
+                InModuleScope NeovimBootstrap {
+                    Install-Neovim -WinGetId 'Neovim.Neovim' -Version '0.12.6' -AllowDowngrade
+                }
+            }
+        }
+
+        BeforeEach {
+            $script:installed = [version] '0.13.0'
+            $script:offered = $true
+            $script:overCode = -1978335189
+            $script:cleanInstallWorks = $true
+            $script:changes = New-Object System.Collections.Generic.List[string]
+            Mock -ModuleName NeovimBootstrap Invoke-WinGet {
+                $code = 0
+                if ($Command -eq 'show') {
+                    if (-not $script:offered) { $code = -1978335209 }
+                    return [pscustomobject] @{ Output = [string[]] @(); ExitCode = $code }
+                }
+                $script:changes.Add("$Command $Version".Trim())
+                if ($Command -eq 'uninstall') { $script:installed = $null }
+                elseif ($script:installed) { $code = $script:overCode }
+                elseif (-not $script:cleanInstallWorks) { $code = -1978335224 }
+                else { $script:installed = [version] $Version }
+                if ($code -ne 0) {
+                    $exception = New-Object System.InvalidOperationException ('winget install failed with exit code 0x{0:X8}.' -f $code)
+                    $exception.Data['ExitCode'] = $code
+                    throw $exception
+                }
+                [pscustomobject] @{ Output = [string[]] @(); ExitCode = $code }
+            }
+        }
+
+        It 'uninstalls the newer Neovim, installs the pinned one, and says so (FR-12, ADR-036)' {
+            $result = Invoke-Downgrade
+
+            $script:changes | Should -Be 'install 0.12.6', 'uninstall', 'install 0.12.6'
+            $result.Action | Should -Be 'Installed'
+            $result.PreviousVersion | Should -Be ([version] '0.13.0')
+            $result.Uninstalled | Should -BeTrue
+        }
+
+        It 'uninstalls nothing when the install fails for another reason' {
+            $script:overCode = -1978335224
+
+            { Invoke-Downgrade } | Should -Throw '*0x8A150008*Nothing was uninstalled*'
+
+            $script:changes | Should -Be 'install 0.12.6'
+        }
+
+        It 'changes nothing when WinGet no longer offers the pinned version' {
+            $script:offered = $false
+
+            { Invoke-Downgrade } | Should -Throw '*no longer offers*0.12.6*'
+
+            $script:changes | Should -BeNullOrEmpty
+        }
+
+        It 'never uninstalls an older Neovim that cannot be upgraded' {
+            $script:installed = [version] '0.11.5'
+
+            { Invoke-Downgrade } | Should -Throw '*0x8A15002B*'
+
+            $script:changes | Should -Be 'install 0.12.6'
+        }
+
+        It 'fails, and says that Neovim is missing, when the install after the uninstall fails' {
+            $script:cleanInstallWorks = $false
+
+            { Invoke-Downgrade } | Should -Throw '*0x8A150008*Neovim is now not installed*'
+        }
+    }
 }
 
 Describe 'Install-TreeSitterCli' {

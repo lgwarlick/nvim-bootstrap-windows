@@ -13,7 +13,7 @@
     Never approves a Neovim downgrade.
 
 .PARAMETER AllowNeovimDowngrade
-    Approves installing this release's Neovim over a newer one without a prompt.
+    Approves replacing a newer Neovim with this release's version without a prompt. The newer one is uninstalled first.
 
 .EXAMPLE
     .\bootstrap.ps1 -WhatIf

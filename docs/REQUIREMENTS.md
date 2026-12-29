@@ -106,7 +106,7 @@ Backup and recovery details are defined in ROLLBACK.md.
 
 - Operating systems other than Windows 11.
 - CPU architectures other than x64 (for this release).
-- Uninstalling Neovim or any dependency.
+- Uninstalling Neovim or any dependency, except a newer Neovim that is replaced by an older one (ADR-036).
 - Plugins not listed in PLUGINS.md, and terminal/font configuration.
 
 ## Open questions

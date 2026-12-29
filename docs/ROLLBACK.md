@@ -15,9 +15,9 @@ Where these steps sit in the run: [ARCHITECTURE.md](ARCHITECTURE.md#execution-fl
    exception: after a failed backup is moved back and verified, its folder, then holding only `manifest.json` and
    empty folders, is removed (ADR-028).
 3. Backups are never deleted automatically (FR-62).
-4. Neovim and shared dependencies are never uninstalled, with one exception: during rollback or recovery, if Neovim
-   cannot be downgraded in place, the newer Neovim is uninstalled immediately before reinstalling the previous version
-   (ADR-028).
+4. Neovim and shared dependencies are never uninstalled, with one exception: if WinGet cannot install an older Neovim
+   over a newer one, the newer one is uninstalled immediately before the older one is installed. This happens only
+   during rollback or recovery, or after the user approved the downgrade (FR-12, ADR-036).
 5. Restoring is idempotent: running a restore again with the same backup produces the same result.
 
 ## What is backed up
@@ -210,4 +210,4 @@ Tested in Windows Sandbox on 2026-12-29 (Windows 10.0.26100, WinGet v1.30.320), 
   `0x8A15002B` ("No available upgrade found") and leaves the newer version in place. WinGet decides this itself, before
   it starts the Neovim installer, so the test does not show what the installer would do.
 - Uninstalling the newer version and then installing the older one works. Automatic rollback and the recovery from an
-  interrupted run both did this ("How restore works", step 4).
+  interrupted run both did this ("How restore works", step 4). An approved downgrade in step 2 does the same (ADR-036).

@@ -52,7 +52,6 @@ BeforeDiscovery {
         @{
             Name    = 'Neovim changed, later failure, and WinGet does not install an older version over a newer one'
             Arrange = {
-                $script:machine.RefusesOlder = $true
                 $script:machine.Hooks['mason'] = { New-ProgramResult -ExitCode 1 }
             }
             Code = 1; Live = 'Original'; Neovim = '0.11.5'; Backups = 1; Message = '*Neovim 0.11.5 reinstalled*uninstalled first*'
