@@ -185,7 +185,7 @@ for when that also fails, or to return to an earlier state at any time:
 4. Copy `config\` back to the configuration location, and each folder under `data\` back to the matching place
    under the data location.
 5. If `previousNeovimVersion` differs from the installed version, reinstall it:
-   `winget install --id Neovim.Neovim --exact --version <previousNeovimVersion>`
+   `winget install --id Neovim.Neovim --exact --version <previousNeovimVersion> --source winget`
 6. Start Neovim and confirm it loads.
 
 The module's `Restore-ConfigurationBackup` function performs steps 3–4 for a given backup folder and supports
