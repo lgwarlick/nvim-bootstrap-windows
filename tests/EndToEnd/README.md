@@ -34,6 +34,7 @@ wait (120 by default).
 | `ExistingConfiguration` | Without approval, a run exits 3 and changes nothing; with `-Force`, the user's files are backed up and the release is installed |
 | `Upgrade` | The current release replaces an earlier one that was really installed (`tests/Fixtures/PreviousRelease.psd1`); a rerun changes nothing |
 | `Rollback` | A run that fails after it replaced Neovim puts the earlier release back and exits 1; a rollback that fails exits 2, and the next run recovers. `5-winget-downgrade.txt` records what WinGet does with an older Neovim |
+| `Downgrade` | With a newer Neovim installed, a run exits 3 without `-AllowNeovimDowngrade`, also with `-Force`; with it, the newer Neovim is uninstalled and the release installed; a rerun changes nothing |
 | `InterruptedRun` | After a run was killed between the backup and the deployment, the next one exits 3 without approval, and recovers and finishes with `-Force` |
 
 ## Results

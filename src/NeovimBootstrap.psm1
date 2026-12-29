@@ -147,7 +147,7 @@ function Invoke-WinGet {
         uninstall change the system, so only they are skipped by -WhatIf.
 
     .PARAMETER Command
-        The WinGet command: list, show, install, or uninstall. Only Restore-NeovimVersion uninstalls (ADR-028).
+        The WinGet command: list, show, install, or uninstall. Only Install-OlderNeovim uninstalls (ADR-036).
 
     .PARAMETER Id
         The exact WinGet package ID.
@@ -2700,6 +2700,77 @@ function Install-Dependency {
     return $result
 }
 
+function Install-OlderNeovim {
+    <#
+    .SYNOPSIS
+        Installs a Neovim version that is older than the installed one, and refreshes the session PATH. Returns $true
+        if the newer version had to be uninstalled first.
+
+    .DESCRIPTION
+        WinGet refuses to install an older version over a newer one (ROLLBACK.md, "Observed behavior: Neovim
+        downgrade"). The newer Neovim is then uninstalled and the older one installed. This is the only place that
+        uninstalls Neovim (ADR-036). Nothing is uninstalled when the install fails for another reason (such as a failed
+        download), or when the installed Neovim is not the newer one.
+
+        The caller has the approval (FR-12) or is rolling back (FR-61), has made sure that Neovim is closed (FR-34), and
+        has checked that WinGet offers the version.
+
+        When the install fails after the uninstall, the exception's Data holds NeovimMissing ($true).
+
+    .PARAMETER WinGetId
+        The Neovim package ID from the release manifest.
+
+    .PARAMETER Version
+        The version to install.
+
+    .PARAMETER Current
+        The installed version, or empty if there is none any more.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Its callers ask ShouldProcess.')]
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $WinGetId,
+        [Parameter(Mandatory)] [string] $Version,
+        [AllowNull()] [version] $Current
+    )
+
+    $target = ConvertTo-ComparableVersion ([version] $Version)
+    $uninstalled = $false
+    try {
+        Invoke-WinGet -Command install -Id $WinGetId -Version $Version -Confirm:$false | Out-Null
+    }
+    catch {
+        $refused = $script:WinGetRefusedExitCode.ContainsKey([int] $_.Exception.Data['ExitCode'])
+        if (-not $refused -or ($Current -and (ConvertTo-ComparableVersion $Current) -lt $target)) {
+            throw "$($_.Exception.Message) Nothing was uninstalled."
+        }
+        Write-Verbose "WinGet refused to install Neovim $Version over ${Current}: $($_.Exception.Message)"
+    }
+    Update-SessionPath -Confirm:$false
+    $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
+
+    # Refused, or reported as already installed, with the newer version still there.
+    if (-not $after -or (ConvertTo-ComparableVersion $after) -gt $target) {
+        if ($after) {
+            Invoke-WinGet -Command uninstall -Id $WinGetId -Confirm:$false | Out-Null
+            $uninstalled = $true
+        }
+        try {
+            Invoke-WinGet -Command install -Id $WinGetId -Version $Version -Confirm:$false | Out-Null
+        }
+        catch {
+            $exception = New-Object System.InvalidOperationException (
+                "$($_.Exception.Message) Neovim is now not installed."), $_.Exception
+            $exception.Data['NeovimMissing'] = $true
+            throw $exception
+        }
+        Update-SessionPath -Confirm:$false
+    }
+    return $uninstalled
+}
+
 function Install-Neovim {
     <#
     .SYNOPSIS
@@ -2708,11 +2779,12 @@ function Install-Neovim {
 
     .DESCRIPTION
         Same version: changes nothing. Newer: installs the pinned (older) version only with -AllowDowngrade, which the
-        orchestrator passes after the approval in step 0; otherwise fails without changing anything. After an install,
-        refreshes the session PATH and requires Neovim to report the pinned version.
+        orchestrator passes after the approval in step 0; otherwise fails without changing anything. When WinGet refuses
+        that, the newer version is uninstalled first (Install-OlderNeovim, ADR-036). After an install, refreshes the
+        session PATH and requires Neovim to report the pinned version.
 
-        Returns Name, WinGetId, PreviousVersion (for rollback, FR-61), Version, and Action: Installed, Unchanged, or
-        WouldInstall (-WhatIf).
+        Returns Name, WinGetId, PreviousVersion (for rollback, FR-61), Version, Uninstalled ($true if the newer Neovim
+        was uninstalled first), and Action: Installed, Unchanged, or WouldInstall (-WhatIf).
 
     .PARAMETER WinGetId
         The Neovim package ID from the release manifest.
@@ -2738,6 +2810,7 @@ function Install-Neovim {
         WinGetId        = $WinGetId
         PreviousVersion = $current
         Version         = $pinned
+        Uninstalled     = $false
         Action          = 'Unchanged'
     }
 
@@ -2750,12 +2823,26 @@ function Install-Neovim {
     }
 
     $description = if ($current) { "Neovim $pinned over $current ($WinGetId)" } else { "Neovim $pinned ($WinGetId)" }
-    if (-not $PSCmdlet.ShouldProcess($description, 'Install with WinGet')) {
+    $downgrade = $current -and $current -gt $pinned
+    $action = 'Install with WinGet'
+    if ($downgrade) {
+        $action += '; if it refuses to replace the newer version, uninstall that version first'
+    }
+    if (-not $PSCmdlet.ShouldProcess($description, $action)) {
         $result.Action = 'WouldInstall'
         return $result
     }
-    Invoke-WinGet -Command install -Id $WinGetId -Version $Version -Confirm:$false | Out-Null
-    Update-SessionPath -Confirm:$false
+    if ($downgrade) {
+        # Step 0 checked this too, but minutes may have passed, and the newer version may be uninstalled next.
+        if (@(Get-UnofferedPackage -Package @{ WinGetId = $WinGetId; Version = $Version }).Count -gt 0) {
+            throw "WinGet no longer offers $WinGetId $Version. Neovim $current was not changed."
+        }
+        $result.Uninstalled = Install-OlderNeovim -WinGetId $WinGetId -Version $Version -Current $current
+    }
+    else {
+        Invoke-WinGet -Command install -Id $WinGetId -Version $Version -Confirm:$false | Out-Null
+        Update-SessionPath -Confirm:$false
+    }
 
     $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
     if (-not $after) {
@@ -2776,8 +2863,7 @@ function Restore-NeovimVersion {
 
     .DESCRIPTION
         Installs the previous version over the current one. If WinGet or the installer refuses because the current
-        Neovim is newer, uninstalls it and installs the previous version. This is the only place that uninstalls
-        Neovim (ADR-028). Nothing is uninstalled when WinGet no longer offers the previous version, when the install
+        Neovim is newer, uninstalls it and installs the previous version (Install-OlderNeovim, ADR-036). Nothing is uninstalled when WinGet no longer offers the previous version, when the install
         fails for another reason (such as a failed download), or when the current Neovim is not the newer one.
 
         The caller has made sure that Neovim is closed (FR-34, ADR-025).
@@ -2831,35 +2917,17 @@ function Restore-NeovimVersion {
     }
 
     try {
-        Invoke-WinGet -Command install -Id $WinGetId -Version $PreviousVersion -Confirm:$false | Out-Null
+        $result.Uninstalled = Install-OlderNeovim -WinGetId $WinGetId -Version $PreviousVersion -Current $current
     }
     catch {
-        $refused = $script:WinGetRefusedExitCode.ContainsKey([int] $_.Exception.Data['ExitCode'])
-        if (-not $refused -or ($current -and (ConvertTo-ComparableVersion $current) -lt $target)) {
-            throw "Cannot restore Neovim ${previous}: $($_.Exception.Message) Nothing was uninstalled."
+        $message = "Cannot restore Neovim ${previous}: $($_.Exception.Message)"
+        if ($_.Exception.Data['NeovimMissing']) {
+            $message += (" To install it: winget install --id $WinGetId --exact --version $PreviousVersion " +
+                '--source winget --scope machine')
         }
-        Write-Verbose "WinGet refused to install Neovim $previous over ${current}: $($_.Exception.Message)"
+        throw $message
     }
-    Update-SessionPath -Confirm:$false
     $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
-
-    # Refused, or reported as already installed, with the newer version still there.
-    if (-not $after -or (ConvertTo-ComparableVersion $after) -gt $target) {
-        if ($after) {
-            Invoke-WinGet -Command uninstall -Id $WinGetId -Confirm:$false | Out-Null
-            $result.Uninstalled = $true
-        }
-        try {
-            Invoke-WinGet -Command install -Id $WinGetId -Version $PreviousVersion -Confirm:$false | Out-Null
-        }
-        catch {
-            throw ("Cannot restore Neovim ${previous}: $($_.Exception.Message) Neovim is now not installed. To install " +
-                "it: winget install --id $WinGetId --exact --version $PreviousVersion --source winget --scope machine")
-        }
-        Update-SessionPath -Confirm:$false
-        $after = Get-InstalledNeovimVersion -WinGetId $WinGetId
-    }
-
     if (-not $after) {
         throw "Neovim $previous was installed by WinGet but was not found afterwards."
     }
@@ -3144,7 +3212,7 @@ function Confirm-NeovimDowngrade {
         return $false
     }
     $query = ("Neovim $InstalledVersion is installed, and this release uses Neovim $PinnedVersion. Install " +
-        "$PinnedVersion, replacing the newer version?")
+        "$PinnedVersion? The newer version is uninstalled first.")
     return $PSCmdlet.ShouldContinue($query, 'Install an older Neovim')
 }
 
@@ -3898,6 +3966,7 @@ function Invoke-NeovimBootstrap {
                     WinGetId        = $manifest.Neovim.WinGetId
                     PreviousVersion = $preflight.NeovimVersion
                     Version         = [version] $manifest.Neovim.Version
+                    Uninstalled     = $false
                     Action          = $action
                 }
             }
@@ -3909,7 +3978,11 @@ function Invoke-NeovimBootstrap {
             $neovimChanged = [bool] ($result -and $result.Action -eq 'Installed')
             $results.Add($result)
             if ($result) {
-                Add-RunChange @record -Label $labels[$result.Action] -Text "$($result.Name) $($result.Version)"
+                $text = "$($result.Name) $($result.Version)"
+                if ($result.Uninstalled) {
+                    $text += " (the newer $($result.PreviousVersion) was uninstalled first)"
+                }
+                Add-RunChange @record -Label $labels[$result.Action] -Text $text
             }
             foreach ($warning in $installWarnings) {
                 $warnings.Add($warning)

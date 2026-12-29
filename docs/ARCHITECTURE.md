@@ -100,6 +100,7 @@ bootstrap.ps1 [-WhatIf] [-Confirm] [-Force] [-AllowNeovimDowngrade]
   │
   1. Shared dependencies (Tier B) ─ install tested version of each missing one; refresh session PATH
   2. Neovim (Tier A) ─ install pinned version if absent, older, or newer and approved in step 0
+  │                    (a newer one is uninstalled first if WinGet refuses to replace it, ADR-036)
   3. tree-sitter-cli (Tier A) ─ install pinned version if needed
   │
   4. Resolve paths ─ ask the installed Neovim for stdpath('config') and stdpath('data');
@@ -177,7 +178,8 @@ anything (ADR-025).
 - Recovering from an interrupted run (FR-63) is approved the same way, also in step 0: a prompt, or `-Force`. It
   is a separate prompt: accepting one does not accept the other. A `-WhatIf` run asks neither; it reports the recovery and changes nothing.
 - Installing an older pinned Neovim over a newer one (FR-12) has its own approval: the prompt, or
-  `-AllowNeovimDowngrade` for unattended runs. `-Force` does not approve it. Without either, the run stops in step 0
+  `-AllowNeovimDowngrade` for unattended runs. It includes uninstalling the newer version, which the prompt says
+  (ADR-036). `-Force` does not approve it. Without either, the run stops in step 0
   with exit code 3. A `-WhatIf` run does not ask this prompt: it reports that the downgrade would need approval and
   continues.
 - If Neovim is opened after step 0, an interactive run pauses at the FR-34 recheck and before rollback until the

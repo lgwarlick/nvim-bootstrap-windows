@@ -44,6 +44,7 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 | [ADR-033](#adr-033-back-up-the-parser-revision-files) | Back up the parser revision files | Accepted |
 | [ADR-034](#adr-034-what-a-failed-run-leaves-in-place) | What a failed run leaves in place | Accepted |
 | [ADR-035](#adr-035-the-windows-build-of-end-to-end-results) | The Windows build of end-to-end results | Accepted |
+| [ADR-036](#adr-036-an-approved-downgrade-uninstalls-the-newer-neovim) | An approved downgrade uninstalls the newer Neovim | Accepted |
 
 ---
 
@@ -424,7 +425,8 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 ## ADR-028: Rollback scope and method (revised)
 
 - **Status:** Accepted (2026-12-20). Supersedes [ADR-020](#adr-020-rollback-scope-and-method). Decided in
-  issue #86.
+  issue #86. When Neovim may be uninstalled is superseded by
+  [ADR-036](#adr-036-an-approved-downgrade-uninstalls-the-newer-neovim).
 - **Context:** Under ADR-020 nothing is ever deleted. When a backup fails and every moved item is moved back and
   verified (ROLLBACK.md, "How backup works", step 5), the run's new backup folder is left holding only
   `manifest.json` (`status: created`) and empty folders. It is not a backup, yet the FR-63 check, which looks at the
@@ -564,3 +566,22 @@ Decisions are never deleted. A changed decision is marked **Superseded** and lin
 - **Consequences:** Evidence from end-to-end tests names its Windows build. Real installs, downgrades, and rollbacks are
   not tested on the device's own build when the two differ. Rejected: first investigating whether the sandbox can run
   the device's build.
+
+## ADR-036: An approved downgrade uninstalls the newer Neovim
+
+- **Status:** Accepted (2026-12-29). Supersedes the sentence in
+  [ADR-028](#adr-028-rollback-scope-and-method-revised) that Neovim is never uninstalled outside a rollback. Decided in
+  issue #197.
+- **Context:** A user can approve installing the release's Neovim over a newer one (FR-12). The end-to-end test of #163
+  showed that WinGet always refuses that (ROLLBACK.md, "Observed behavior: Neovim downgrade"), so an approved downgrade
+  could only fail.
+- **Decision:** Step 2 replaces a newer Neovim as a rollback does: if WinGet refuses to install the pinned version over
+  it, uninstall the newer Neovim and immediately install the pinned one.
+  - Only with the approval of FR-12, whose prompt says that the newer version is uninstalled, and only after confirming
+    that WinGet still offers the pinned version.
+  - Nothing is uninstalled when the install fails for another reason, or when the installed Neovim is older.
+  - If the run fails afterwards, rollback installs the newer version again (FR-61).
+  - One function uninstalls Neovim, for both cases. Shared dependencies are still never uninstalled.
+- **Consequences:** An approved downgrade works. For a short time no Neovim is installed; if the run is stopped then, the
+  next run installs the pinned version. Rejected: removing the approval, so that a newer Neovim always stops the run
+  (changes FR-12, and the user would have to uninstall it by hand).

@@ -902,7 +902,7 @@ Describe 'Invoke-NeovimBootstrap' {
                 [pscustomobject] @{ Name = $Dependency.Name; Version = $null; Action = 'Installed' }
             }
             Mock -ModuleName NeovimBootstrap Install-Neovim {
-                [pscustomobject] @{ Name = 'Neovim'; Version = [version] '0.12.6'; Action = 'Installed' }
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] '0.12.6'; Uninstalled = $false; Action = 'Installed' }
             }
             Mock -ModuleName NeovimBootstrap Install-TreeSitterCli {
                 [pscustomobject] @{ Name = 'tree-sitter-cli'; Version = [version] '0.27.2'; Action = 'Installed' }
@@ -972,7 +972,7 @@ Describe 'Invoke-NeovimBootstrap' {
             }
             Mock -ModuleName NeovimBootstrap Install-Neovim {
                 $script:neovim = [version] $Version
-                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Action = 'Installed' }
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Uninstalled = $false; Action = 'Installed' }
             }
             Mock -ModuleName NeovimBootstrap Install-TreeSitterCli {
                 [pscustomobject] @{ Name = 'tree-sitter-cli'; Version = [version] $Version; Action = 'Unchanged' }
@@ -1046,7 +1046,7 @@ Describe 'Invoke-NeovimBootstrap' {
 
         It 'does not restore Neovim when the run did not change it' {
             Mock -ModuleName NeovimBootstrap Install-Neovim {
-                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Action = 'Unchanged' }
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Uninstalled = $false; Action = 'Unchanged' }
             }
             Mock -ModuleName NeovimBootstrap Install-MasonTools { throw 'sample failure' }
 
@@ -1120,7 +1120,7 @@ Describe 'Invoke-NeovimBootstrap' {
         ) {
             $script:action = $Action
             Mock -ModuleName NeovimBootstrap Install-Neovim {
-                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Action = $script:action }
+                [pscustomobject] @{ Name = 'Neovim'; Version = [version] $Version; Uninstalled = $false; Action = $script:action }
             }
             Mock -ModuleName NeovimBootstrap Wait-NeovimClosed { $script:waits++; throw 'Neovim is running.' }
 

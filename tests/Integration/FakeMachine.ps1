@@ -11,7 +11,6 @@
 #   Versions       WinGet ID -> installed version
 #   Unoffered      '<ID> <version>' that WinGet no longer offers
 #   FailingInstall WinGet IDs whose install fails
-#   RefusesOlder   WinGet refuses to install an older version over a newer one
 #   Running        a Neovim window is open
 #   Closes         the user closes Neovim when asked; otherwise the user cancels
 #   Hooks          event -> script block, run after the fake did its work. What it returns replaces the program's
@@ -53,7 +52,6 @@ function Enter-FakeMachine {
         }
         Unoffered      = @()
         FailingInstall = @()
-        RefusesOlder   = $false
         Running        = $false
         Closes         = $true
         Hooks          = @{}
@@ -200,8 +198,9 @@ function Invoke-MachineWinGet {
     if (-not $offered -or $id -in $script:machine.FailingInstall) {
         return New-ProgramResult -Output 'The download failed.' -ExitCode -2147012889
     }
-    if ($script:machine.RefusesOlder -and $installed -and [version] $installed -gt [version] $version) {
-        return New-ProgramResult -Output 'A higher version is already installed.' -ExitCode -1978334962
+    # As the real WinGet does (ROLLBACK.md, "Observed behavior: Neovim downgrade").
+    if ($installed -and [version] $installed -gt [version] $version) {
+        return New-ProgramResult -Output 'No available upgrade found.' -ExitCode -1978335189
     }
     $script:machine.Versions[$id] = $version
     Install-MachineProgram -Id $id
