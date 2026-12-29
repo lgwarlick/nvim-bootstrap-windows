@@ -52,6 +52,7 @@ Describe 'The guard against running on the host' {
     It 'stops <Command> outside Windows Sandbox, before it does anything' -ForEach @(
         @{ Command = 'Install-WinGetPackage'; Arguments = @{ CachePath = 'X:\cache' }; Uses = 'Add-AppxPackage' }
         @{ Command = 'Invoke-Bootstrapper'; Arguments = @{ SourcePath = 'X:\src'; ResultPath = 'X:\results' }; Uses = 'Start-Process' }
+        @{ Command = 'Disable-SmartAppControl'; Arguments = @{}; Uses = 'Set-ItemProperty' }
         @{ Command = 'Stop-Sandbox'; Arguments = @{}; Uses = 'Stop-Computer' }
     ) {
         Mock -ModuleName EndToEnd $Uses { }
@@ -67,6 +68,49 @@ Describe 'The guard against running on the host' {
         $commands = @($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true) |
                 ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -notin 'Set-StrictMode', 'Join-Path' })
         $commands[0..1] | Should -Be 'Import-Module', 'Assert-Sandbox'
+    }
+}
+
+Describe 'Disable-SmartAppControl' {
+    BeforeEach {
+        $script:state = 1
+        Mock -ModuleName EndToEnd Assert-Sandbox { }
+        Mock -ModuleName EndToEnd Get-ItemProperty { [pscustomobject] @{ VerifiedAndReputablePolicyState = $script:state } }
+        Mock -ModuleName EndToEnd Set-ItemProperty { $script:state = $Value }
+        Mock -ModuleName EndToEnd Update-CodeIntegrityPolicy { }
+    }
+
+    It 'turns it off, applies that, and returns the state it had: <Name>' -ForEach @(
+        @{ State = 1; Name = 'On' }
+        @{ State = 2; Name = 'Evaluation' }
+    ) {
+        $script:state = $State
+
+        Disable-SmartAppControl | Should -Be $Name
+
+        $script:state | Should -Be 0
+        Should -Invoke -ModuleName EndToEnd Update-CodeIntegrityPolicy -Times 1 -Exactly
+    }
+
+    It 'changes nothing when it is off' {
+        $script:state = 0
+
+        Disable-SmartAppControl | Should -Be 'Off'
+
+        Should -Invoke -ModuleName EndToEnd Set-ItemProperty -Times 0 -Exactly
+    }
+}
+
+Describe 'Set-KeepAwake' {
+    AfterEach { Set-KeepAwake -Enabled $false }
+
+    It 'asks Windows to stay awake, and takes that back' {
+        # Windows returns the previous request: ES_CONTINUOUS, with the system and display flags while enabled.
+        Set-KeepAwake -Enabled $true
+        InModuleScope EndToEnd { $script:PreviousPowerRequest } | Should -Be 0x80000000L
+
+        Set-KeepAwake -Enabled $false
+        InModuleScope EndToEnd { $script:PreviousPowerRequest } | Should -Be 0x80000003L
     }
 }
 
@@ -125,6 +169,46 @@ Describe 'Invoke-Bootstrapper' {
         $started.Arguments | Should -BeLike '*-NonInteractive*-File X:\src\bootstrap.ps1 -Force'
         $started.Path | Should -Be 'X:\stored'
         $env:PATH | Should -Be $path
+    }
+
+    Context 'with -StopWhen' {
+        BeforeEach {
+            $results = Join-Path $TestDrive 'stopped'
+            [void] [System.IO.Directory]::CreateDirectory($results)
+            $state = @{ Killed = $false; Waits = 0; Polls = 0 }
+            Mock -ModuleName EndToEnd Assert-Sandbox { }
+            Mock -ModuleName EndToEnd Get-StoredPath { 'X:\stored' }
+            Mock -ModuleName EndToEnd Start-Process {
+                [System.IO.File]::WriteAllText($RedirectStandardOutput, 'the output')
+                [System.IO.File]::WriteAllText($RedirectStandardError, '')
+                # Ends by itself at the fifth wait.
+                [pscustomobject] @{ Handle = 1; ExitCode = 0; State = $state } |
+                    Add-Member -MemberType ScriptMethod -Name WaitForExit -PassThru -Value {
+                        $this.State.Waits++
+                        $this.State.Killed -or $this.State.Waits -ge 5
+                    } |
+                    Add-Member -MemberType ScriptMethod -Name Kill -PassThru -Value {
+                        $this.State.Killed = $true
+                        $this.ExitCode = -1
+                    }
+            }
+        }
+
+        It 'kills the run when the condition is met' {
+            $run = Invoke-Bootstrapper -SourcePath 'X:\src' -ResultPath $results -StopWhen { (++$state.Polls) -eq 2 }
+
+            $state.Killed | Should -BeTrue
+            $state.Polls | Should -Be 2
+            $run.ExitCode | Should -Be -1
+        }
+
+        It 'lets the run finish when it is never met' {
+            $run = Invoke-Bootstrapper -SourcePath 'X:\src' -ResultPath $results -StopWhen { $state.Polls++; $false }
+
+            $state.Killed | Should -BeFalse
+            $state.Polls | Should -Be 4
+            $run.ExitCode | Should -Be 0
+        }
     }
 }
 

@@ -200,5 +200,14 @@ Restore-ConfigurationBackup -Path "$env:LOCALAPPDATA\nvim-bootstrap\backups\<tim
 
 ## Open questions
 
-None. Whether the Neovim MSI can be downgraded in place is determined by testing in Phase 06; both outcomes are
-covered above.
+None.
+
+## Observed behavior: Neovim downgrade
+
+Tested in Windows Sandbox on 2026-12-29 (Windows 10.0.26100, WinGet v1.30.320), with Neovim 0.12.5 over 0.12.6:
+
+- WinGet does not install an older Neovim over a newer one. `winget install` with the older version ends with exit code
+  `0x8A15002B` ("No available upgrade found") and leaves the newer version in place. WinGet decides this itself, before
+  it starts the Neovim installer, so the test does not show what the installer would do.
+- Uninstalling the newer version and then installing the older one works. Automatic rollback and the recovery from an
+  interrupted run both did this ("How restore works", step 4).
