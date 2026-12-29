@@ -126,6 +126,46 @@ Describe 'Invoke-Bootstrapper' {
         $started.Path | Should -Be 'X:\stored'
         $env:PATH | Should -Be $path
     }
+
+    Context 'with -StopWhen' {
+        BeforeEach {
+            $results = Join-Path $TestDrive 'stopped'
+            [void] [System.IO.Directory]::CreateDirectory($results)
+            $state = @{ Killed = $false; Waits = 0; Polls = 0 }
+            Mock -ModuleName EndToEnd Assert-Sandbox { }
+            Mock -ModuleName EndToEnd Get-StoredPath { 'X:\stored' }
+            Mock -ModuleName EndToEnd Start-Process {
+                [System.IO.File]::WriteAllText($RedirectStandardOutput, 'the output')
+                [System.IO.File]::WriteAllText($RedirectStandardError, '')
+                # Ends by itself at the fifth wait.
+                [pscustomobject] @{ Handle = 1; ExitCode = 0; State = $state } |
+                    Add-Member -MemberType ScriptMethod -Name WaitForExit -PassThru -Value {
+                        $this.State.Waits++
+                        $this.State.Killed -or $this.State.Waits -ge 5
+                    } |
+                    Add-Member -MemberType ScriptMethod -Name Kill -PassThru -Value {
+                        $this.State.Killed = $true
+                        $this.ExitCode = -1
+                    }
+            }
+        }
+
+        It 'kills the run when the condition is met' {
+            $run = Invoke-Bootstrapper -SourcePath 'X:\src' -ResultPath $results -StopWhen { (++$state.Polls) -eq 2 }
+
+            $state.Killed | Should -BeTrue
+            $state.Polls | Should -Be 2
+            $run.ExitCode | Should -Be -1
+        }
+
+        It 'lets the run finish when it is never met' {
+            $run = Invoke-Bootstrapper -SourcePath 'X:\src' -ResultPath $results -StopWhen { $state.Polls++; $false }
+
+            $state.Killed | Should -BeFalse
+            $state.Polls | Should -Be 4
+            $run.ExitCode | Should -Be 0
+        }
+    }
 }
 
 Describe 'Get-MachineCommand' {

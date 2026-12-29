@@ -352,6 +352,9 @@ function Invoke-Bootstrapper {
 
     .PARAMETER TimeoutMinutes
         How long the run may take.
+
+    .PARAMETER StopWhen
+        Called every second during the run. When it returns $true, the run is killed, as by a power loss.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -360,7 +363,8 @@ function Invoke-Bootstrapper {
         [Parameter(Mandatory)] [string] $ResultPath,
         [string[]] $ArgumentList = @(),
         [string] $Name = 'bootstrap',
-        [int] $TimeoutMinutes = 90
+        [int] $TimeoutMinutes = 90,
+        [scriptblock] $StopWhen = { $false }
     )
 
     Assert-Sandbox
@@ -381,9 +385,16 @@ function Invoke-Bootstrapper {
     }
     # Without reading Handle first, ExitCode is empty after the process ends.
     [void] $process.Handle
-    if (-not $process.WaitForExit($TimeoutMinutes * 60000)) {
-        $process.Kill()
-        throw "bootstrap.ps1 did not finish within $TimeoutMinutes minutes. Its output is in $Name.txt."
+    $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
+    while (-not $process.WaitForExit(1000)) {
+        $late = (Get-Date) -gt $deadline
+        if ($late -or (& $StopWhen)) {
+            $process.Kill()
+            [void] $process.WaitForExit(30000)
+        }
+        if ($late) {
+            throw "bootstrap.ps1 did not finish within $TimeoutMinutes minutes. Its output is in $Name.txt."
+        }
     }
     [pscustomobject] @{
         ExitCode = $process.ExitCode
