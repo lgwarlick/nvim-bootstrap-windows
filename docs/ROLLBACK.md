@@ -186,6 +186,18 @@ for when that also fails, or to return to an earlier state at any time:
    under the data location.
 5. If `previousNeovimVersion` differs from the installed version, reinstall it:
    `winget install --id Neovim.Neovim --exact --version <previousNeovimVersion> --source winget`
+
+   If a newer Neovim is installed, WinGet refuses this and reports that no available upgrade was found (see "Observed
+   behavior: Neovim downgrade"). Then replace it, as automatic rollback does (ADR-028):
+
+   1. Confirm that WinGet still offers the previous version:
+      `winget show --id Neovim.Neovim --exact --version <previousNeovimVersion> --source winget`
+      If it does not, uninstall nothing and keep the installed Neovim.
+   2. Uninstall the newer Neovim: `winget uninstall --id Neovim.Neovim --exact`
+   3. Run the `winget install` command above again.
+
+   If the install fails for any other reason, such as a failed download, uninstall nothing; solve that problem and try
+   again.
 6. Start Neovim and confirm it loads.
 
 The module's `Restore-ConfigurationBackup` function performs steps 3–4 for a given backup folder and supports
