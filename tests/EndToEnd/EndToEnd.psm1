@@ -580,6 +580,177 @@ function Get-InstallProblem {
     }
 }
 
+function Set-MediumIntegrity {
+    <#
+    .SYNOPSIS
+        Lowers this process, and every process it starts afterwards, to the medium integrity level of a normal session.
+
+    .DESCRIPTION
+        runas.exe /trustlevel denies the administrator rights, but in Windows Sandbox it keeps the high integrity level.
+        This cannot be undone for the process.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Works only in Windows Sandbox, and only takes rights away from this process.')]
+    [CmdletBinding()]
+    param()
+
+    Assert-Sandbox
+    $type = Add-Type -Namespace NvimBootstrap -Name Token -PassThru -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Label { public IntPtr Sid; public uint Attributes; }
+[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+[DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSidToSid(string text, out IntPtr sid);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int kind, ref Label label, int size);
+static void Check(bool ok) { if (!ok) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
+public static void SetIntegrity(string level) {
+    IntPtr token = IntPtr.Zero, sid = IntPtr.Zero;
+    try {
+        Check(OpenProcessToken(GetCurrentProcess(), 0x0088, out token)); // TOKEN_QUERY, TOKEN_ADJUST_DEFAULT
+        Check(ConvertStringSidToSid(level, out sid));
+        Label label = new Label { Sid = sid, Attributes = 0x20 };        // SE_GROUP_INTEGRITY
+        Check(SetTokenInformation(token, 25, ref label, Marshal.SizeOf(label))); // TokenIntegrityLevel
+    }
+    finally {
+        if (sid != IntPtr.Zero) LocalFree(sid);
+        if (token != IntPtr.Zero) CloseHandle(token);
+    }
+}
+'@
+    # Add-Type also returns the nested type.
+    @($type | Where-Object { $_.Name -eq 'Token' })[0]::SetIntegrity('S-1-16-8192')
+}
+
+function Get-ElevationProblem {
+    <#
+    .SYNOPSIS
+        Returns a text for each sign that a process is elevated, or nothing.
+
+    .PARAMETER GroupLine
+        What whoami /groups /fo csv /nh wrote in that process.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]] $GroupLine
+    )
+
+    $groups = @($GroupLine | Where-Object { $_ -match '\S' } | ConvertFrom-Csv -Header Name, Type, Sid, Attributes)
+    $administrators = @($groups | Where-Object { $_.Sid -eq 'S-1-5-32-544' })
+    if ($administrators | Where-Object { $_.Attributes -notmatch 'deny only' }) {
+        'The process has administrator rights.'
+    }
+    $level = @($groups | Where-Object { $_.Sid -like 'S-1-16-*' } | ForEach-Object { $_.Sid })
+    if (($level -join ', ') -ne 'S-1-16-8192') {
+        "The process does not have the medium integrity level S-1-16-8192, but '$($level -join ', ')'."
+    }
+}
+
+function Test-FolderWritable {
+    <#
+    .SYNOPSIS
+        Tries whether this process may add a file to a folder and to every folder in it, and write every file in them.
+
+    .DESCRIPTION
+        Changes no content. Its own test files are deleted when they are closed. A file with the read-only attribute,
+        such as those of Git, loses it for the test and gets it back.
+
+        Returns Path, Checked (the number of files and folders), and Problems.
+
+    .PARAMETER Path
+        The folder.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $result = [pscustomobject] @{ Path = $Path; Checked = 0; Problems = @() }
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        $result.Problems = @("$Path does not exist.")
+        return $result
+    }
+    # The prefix allows paths over 260 characters, which Mason tools have.
+    $root = [System.IO.DirectoryInfo] ('\\?\' + [System.IO.Path]::GetFullPath($Path))
+    $failed = New-Object System.Collections.Generic.List[string]
+    foreach ($item in @($root) + @($root.EnumerateFileSystemInfos('*', 'AllDirectories'))) {
+        $result.Checked++
+        $attributes = $item.Attributes
+        $readOnly = $item -is [System.IO.FileInfo] -and ($attributes -band [System.IO.FileAttributes]::ReadOnly)
+        try {
+            if ($item -is [System.IO.DirectoryInfo]) {
+                $file = [System.IO.Path]::Combine($item.FullName, [guid]::NewGuid().ToString('N'))
+                [System.IO.File]::Create($file, 1, [System.IO.FileOptions]::DeleteOnClose).Dispose()
+            }
+            else {
+                if ($readOnly) { $item.Attributes = [System.IO.FileAttributes]::Normal }
+                try { $item.Open('Open', 'Write', 'ReadWrite').Dispose() }
+                finally { if ($readOnly) { $item.Attributes = $attributes } }
+            }
+        }
+        catch {
+            $failed.Add("$($item.FullName.Substring(4)): $($_.Exception.GetBaseException().Message)")
+        }
+    }
+    if ($failed.Count) {
+        $result.Problems = @("$($failed.Count) of $($result.Checked) files and folders in $Path are not writable. First: $($failed[0])")
+    }
+    return $result
+}
+
+function Invoke-Unelevated {
+    <#
+    .SYNOPSIS
+        Runs a script in the sandbox without administrator rights, waits for it, and returns the object it wrote.
+
+    .DESCRIPTION
+        UAC is off in Windows Sandbox, so every normal way to start a program, also a scheduled task with limited rights,
+        gives an elevated process. runas.exe /trustlevel denies the administrator rights. The script itself must call
+        Set-MediumIntegrity and check the result (Get-ElevationProblem).
+
+    .PARAMETER ScriptPath
+        The script. It gets -OutputPath, the JSON file to write, which must appear only when it is complete.
+
+    .PARAMETER ResultPath
+        The result folder.
+
+    .PARAMETER Name
+        The name of the JSON file, without .json.
+
+    .PARAMETER TimeoutSeconds
+        How long the script may take.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $ScriptPath,
+        [Parameter(Mandatory)] [string] $ResultPath,
+        [Parameter(Mandatory)] [string] $Name,
+        [int] $TimeoutSeconds = 900
+    )
+
+    Assert-Sandbox
+    $output = Join-Path $ResultPath "$Name.json"
+    $command = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive " +
+        "-ExecutionPolicy Bypass -File $ScriptPath -OutputPath $output"
+    # 0x20000 is a normal user. runas.exe does not wait for the script.
+    $runas = Start-Process -FilePath "$env:SystemRoot\System32\runas.exe" -PassThru -Wait -WindowStyle Hidden `
+        -ArgumentList '/trustlevel:0x20000', "`"$command`""
+    if ($runas.ExitCode -ne 0) {
+        throw "runas.exe failed with exit code $($runas.ExitCode)."
+    }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-Path -LiteralPath $output)) {
+        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            throw "$ScriptPath wrote no result within $TimeoutSeconds seconds."
+        }
+        Start-Sleep -Seconds 1
+    }
+    return ([System.IO.File]::ReadAllText($output) | ConvertFrom-Json)
+}
+
 function Write-SandboxResult {
     <#
     .SYNOPSIS
@@ -623,4 +794,4 @@ function Stop-Sandbox {
 Export-ModuleMember -Function Get-SandboxFolder, Get-ScenarioPath, New-SandboxConfiguration, Save-WinGetPackage,
     Test-SandboxOpen, Wait-SandboxClosed, Wait-SandboxResult, Assert-Sandbox, Install-WinGetPackage, Get-MachineCommand,
     Invoke-Bootstrapper, Get-RunProblem, Get-InstallProblem, Write-SandboxResult, Stop-Sandbox, Set-KeepAwake,
-    Disable-SmartAppControl
+    Disable-SmartAppControl, Invoke-Unelevated, Set-MediumIntegrity, Get-ElevationProblem, Test-FolderWritable
