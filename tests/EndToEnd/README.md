@@ -36,6 +36,7 @@ wait (120 by default).
 | `Rollback` | A run that fails after it replaced Neovim puts the earlier release back and exits 1; a rollback that fails exits 2, and the next run recovers. `5-winget-downgrade.txt` records what WinGet does with an older Neovim |
 | `Downgrade` | With a newer Neovim installed, a run exits 3 without `-AllowNeovimDowngrade`, also with `-Force`; with it, the newer Neovim is uninstalled and the release installed; a rerun changes nothing |
 | `InterruptedRun` | After a run was killed between the backup and the deployment, the next one exits 3 without approval, and recovers and finishes with `-Force` |
+| `Unelevated` | After an elevated install, a Neovim without administrator rights loads the configuration, and the user may write every plugin, Mason, and parser file. `2-unelevated.json` has the evidence |
 
 ## Results
 
@@ -59,5 +60,9 @@ Each run has its own folder, `TestResults\EndToEnd\<time>-<scenario>`, which Git
    writes the results. It stops at once if it is not in Windows Sandbox.
 3. `Scenarios\<name>.ps1` is the scenario. It gets `-RepositoryPath` and `-ResultPath`, runs the bootstrapper with
    `Invoke-Bootstrapper`, and returns an object with `ExitCode` and `Problems`; no problems means it passed.
+
+Everything in Windows Sandbox is elevated, because UAC is off there; a scheduled task with limited rights is elevated too.
+The scenario `Unelevated` therefore starts its check, `Test-UnelevatedNeovim.ps1`, with `runas.exe /trustlevel`, which
+denies the administrator rights, and lowers the integrity level to medium. Neovim itself reports its rights.
 
 The shared functions are in `EndToEnd.psm1`, with unit tests in `tests/Unit/EndToEnd.Tests.ps1`.

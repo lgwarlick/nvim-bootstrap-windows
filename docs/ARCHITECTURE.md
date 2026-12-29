@@ -295,7 +295,9 @@ No test touches the user's real Neovim configuration or data. Tests run on Windo
 ## Risks
 
 - **Elevated file creation (ADR-006).** Configuration and plugin files are written by an elevated process.
-  Integration tests must confirm unelevated Neovim can still read and update them.
+  Confirmed in Windows Sandbox on 2026-12-29 (Windows 10.0.26100, scenario `Unelevated`): a Neovim without administrator
+  rights and with medium integrity loads the configuration, every plugin, a parser, and Mason tools with no messages,
+  and the user may write every file and folder of the configuration, plugins, Mason, and parsers.
 - **Headless installs are slow.** Building parsers and installing Mason tools can take minutes; steps need
   explicit timeouts and clear progress output.
 

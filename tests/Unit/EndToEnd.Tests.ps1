@@ -53,6 +53,8 @@ Describe 'The guard against running on the host' {
         @{ Command = 'Install-WinGetPackage'; Arguments = @{ CachePath = 'X:\cache' }; Uses = 'Add-AppxPackage' }
         @{ Command = 'Invoke-Bootstrapper'; Arguments = @{ SourcePath = 'X:\src'; ResultPath = 'X:\results' }; Uses = 'Start-Process' }
         @{ Command = 'Disable-SmartAppControl'; Arguments = @{}; Uses = 'Set-ItemProperty' }
+        @{ Command = 'Set-MediumIntegrity'; Arguments = @{}; Uses = 'Add-Type' }
+        @{ Command = 'Invoke-Unelevated'; Arguments = @{ ScriptPath = 'X:\a.ps1'; ResultPath = 'X:\results'; Name = 'a' }; Uses = 'Start-Process' }
         @{ Command = 'Stop-Sandbox'; Arguments = @{}; Uses = 'Stop-Computer' }
     ) {
         Mock -ModuleName EndToEnd $Uses { }
@@ -244,6 +246,109 @@ Describe 'Get-InstallProblem' {
         foreach ($part in 'init.lua', 'gitsigns.nvim', 'prettier', 'yaml') {
             @($problems | Where-Object { $_ -like "*$part*" }).Count | Should -BeGreaterThan 0 -Because $part
         }
+    }
+}
+
+Describe 'Invoke-Unelevated' {
+    BeforeEach {
+        $results = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $results | Out-Null
+        Mock -ModuleName EndToEnd Assert-Sandbox { }
+    }
+
+    It 'starts the script without administrator rights, and returns what it wrote' {
+        Mock -ModuleName EndToEnd Start-Process {
+            $script:started = @{ File = $FilePath; Arguments = $ArgumentList -join ' ' }
+            [System.IO.File]::WriteAllText("$results\check.json", '{ "Problems": ["sample"] }')
+            [pscustomobject] @{ ExitCode = 0 }
+        }
+
+        $result = Invoke-Unelevated -ScriptPath 'X:\check.ps1' -ResultPath $results -Name 'check'
+
+        $result.Problems | Should -Be 'sample'
+        $started.File | Should -BeLike '*\runas.exe'
+        $started.Arguments | Should -BeLike '/trustlevel:0x20000 "*-File X:\check.ps1 -OutputPath *\check.json"'
+    }
+
+    It 'fails when Windows does not start the script' {
+        Mock -ModuleName EndToEnd Start-Process { [pscustomobject] @{ ExitCode = 1 } }
+        { Invoke-Unelevated -ScriptPath 'X:\check.ps1' -ResultPath $results -Name 'check' } | Should -Throw '*runas.exe*1*'
+    }
+
+    It 'fails when the script writes nothing in time' {
+        Mock -ModuleName EndToEnd Start-Process { [pscustomobject] @{ ExitCode = 0 } }
+        { Invoke-Unelevated -ScriptPath 'X:\check.ps1' -ResultPath $results -Name 'check' -TimeoutSeconds 0 } |
+            Should -Throw '*X:\check.ps1*0 seconds*'
+    }
+}
+
+Describe 'Get-ElevationProblem' {
+    # Lines of whoami /groups /fo csv /nh, as seen in Windows Sandbox.
+    BeforeAll {
+        $adminOn = '"BUILTIN\Administrators","Alias","S-1-5-32-544","Mandatory group, Enabled by default, Enabled group, Group owner"'
+        $adminDenied = '"BUILTIN\Administrators","Alias","S-1-5-32-544","Group used for deny only"'
+        $high = '"Mandatory Label\High Mandatory Level","Label","S-1-16-12288",""'
+        $medium = '"Mandatory Label\Medium Mandatory Level","Label","S-1-16-8192",""'
+    }
+
+    It 'accepts a process that is not elevated' {
+        Get-ElevationProblem -GroupLine $adminDenied, $medium | Should -BeNullOrEmpty
+    }
+
+    It 'reports administrator rights' {
+        Get-ElevationProblem -GroupLine $adminOn, $medium | Should -BeLike '*administrator*'
+    }
+
+    It 'reports a high integrity level' {
+        Get-ElevationProblem -GroupLine $adminDenied, $high | Should -BeLike '*integrity*S-1-16-12288*'
+    }
+
+    It 'reports a list without an integrity level, which proves nothing' {
+        Get-ElevationProblem -GroupLine $adminDenied | Should -BeLike '*integrity*'
+    }
+}
+
+Describe 'Test-FolderWritable' {
+    BeforeEach {
+        $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path "$folder\sub" | Out-Null
+        [System.IO.File]::WriteAllText("$folder\one.txt", 'one')
+        [System.IO.File]::WriteAllText("$folder\sub\two.txt", 'two')
+    }
+
+    It 'checks every folder and file, and changes nothing' {
+        $result = Test-FolderWritable -Path $folder
+
+        $result.Checked | Should -Be 4
+        $result.Problems | Should -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath $folder -Recurse).Count | Should -Be 3
+        [System.IO.File]::ReadAllText("$folder\sub\two.txt") | Should -Be 'two'
+    }
+
+    It 'accepts a read-only file that the user may change, such as those of Git, and leaves it read-only' {
+        Set-ItemProperty -LiteralPath "$folder\one.txt" -Name IsReadOnly -Value $true
+
+        (Test-FolderWritable -Path $folder).Problems | Should -BeNullOrEmpty
+
+        (Get-Item -LiteralPath "$folder\one.txt").IsReadOnly | Should -BeTrue
+    }
+
+    It 'reports a <Kind> that the user may not write' -ForEach @(
+        @{ Kind = 'file'; Item = 'sub\two.txt' }
+        @{ Kind = 'folder'; Item = 'sub' }
+    ) {
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $path = Join-Path $folder $Item
+        & icacls.exe $path /deny "*${user}:(WD)" | Out-Null
+        try { $result = Test-FolderWritable -Path $folder }
+        finally { & icacls.exe $path /remove:d "*$user" | Out-Null }
+
+        @($result.Problems).Count | Should -Be 1
+        $result.Problems | Should -BeLike "1 of 4 *$folder*$Item*"
+    }
+
+    It 'reports a folder that does not exist' {
+        (Test-FolderWritable -Path "$folder\none").Problems | Should -BeLike '*none*does not exist*'
     }
 }
 
